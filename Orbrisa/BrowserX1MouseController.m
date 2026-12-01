@@ -11,6 +11,9 @@ static NSString * const kX1ReportReferenceUUID = @"2908";
 static NSString * const kX1EnabledKey = @"BrowserX1MouseEnabled";
 static NSString * const kX1SpeedKey = @"BrowserX1MouseSpeed";
 static const NSTimeInterval kX1RescanDelay = 2.0;
+static const CGFloat kX1DefaultSpeed = 0.4;  // Moonlight divides the relay's counts by 2.5
+NSString * const BrowserX1MouseSettingsDidChangeNotification = @"BrowserX1MouseSettingsDidChange";
+static NSString *sX1StatusText = @"Off";
 static const NSTimeInterval kX1StatsInterval = 30.0;
 
 typedef NS_ENUM(NSInteger, BrowserX1ReportKind) {
@@ -62,6 +65,14 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
 @property (nonatomic) BOOL loggedFirstXY;
 @property (nonatomic) BOOL loggedFirstButtons;
 @property (nonatomic, nullable) NSTimer *statsTimer;
+/// CoreBluetooth runs on its own queue. Movement is summed there and handed to the main queue at most once
+/// per pending delivery, so a busy main thread gets one merged move instead of a backlog of hundreds
+/// (diag 1.4.1: 14 s and 34 s stalls, then a burst of queued clicks).
+@property (nonatomic, strong) dispatch_queue_t bluetoothQueue;
+@property (nonatomic) NSInteger pendingDX;
+@property (nonatomic) NSInteger pendingDY;
+@property (nonatomic) BOOL moveDeliveryScheduled;
+@property (nonatomic) NSUInteger mergedMoves;
 @end
 
 @implementation BrowserX1MouseController
@@ -71,12 +82,36 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
     return value == nil ? YES : [value boolValue];
 }
 
++ (void)setEnabledInSettings:(BOOL)enabled {
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:kX1EnabledKey];
+    BrowserDiagInfo(BrowserDiagCategoryInput, @"x1 setting", nil, enabled ? @"enabled" : @"disabled");
+    [NSNotificationCenter.defaultCenter postNotificationName:BrowserX1MouseSettingsDidChangeNotification object:nil];
+}
+
 + (CGFloat)speed {
     double speed = [NSUserDefaults.standardUserDefaults doubleForKey:kX1SpeedKey];
     if (speed <= 0.0) {
-        return 1.0;
+        return kX1DefaultSpeed;
     }
-    return (CGFloat)MIN(MAX(speed, 0.2), 5.0);
+    return (CGFloat)MIN(MAX(speed, 0.1), 3.0);
+}
+
++ (void)setSpeed:(CGFloat)speed {
+    speed = MIN(MAX(speed, 0.1), 3.0);
+    [NSUserDefaults.standardUserDefaults setDouble:speed forKey:kX1SpeedKey];
+    BrowserDiagInfo(BrowserDiagCategoryInput, @"x1 speed", nil, [NSString stringWithFormat:@"%.2f", speed]);
+}
+
++ (NSString *)statusText {
+    @synchronized (self) {
+        return sX1StatusText;
+    }
+}
+
+- (void)setStatus:(NSString *)status {
+    @synchronized ([BrowserX1MouseController class]) {
+        sX1StatusText = [status copy];
+    }
 }
 
 - (instancetype)init {
@@ -84,6 +119,7 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
     if (self) {
         _reportKinds = [NSMapTable strongToStrongObjectsMapTable];
         _trace = @"-";
+        _bluetoothQueue = dispatch_queue_create("browser.x1mouse.bluetooth", DISPATCH_QUEUE_SERIAL);
     }
     return self;
 }
@@ -99,6 +135,7 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
         return;
     }
     if (![BrowserX1MouseController isEnabledInSettings]) {
+        [self setStatus:@"Off"];
         BrowserDiagInfo(BrowserDiagCategoryInput, @"x1 off", nil, @"BrowserX1MouseEnabled = NO; Bluetooth not used");
         return;
     }
@@ -111,7 +148,8 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
     self.trace = BrowserDiagBeginTrace(@"mouse");
     BrowserDiagInfo(BrowserDiagCategoryInput, @"x1 start", self.trace,
                     [NSString stringWithFormat:@"service=%@ speed=%.2f", kX1ServiceUUID, [BrowserX1MouseController speed]]);
-    self.central = [[CBCentralManager alloc] initWithDelegate:self queue:dispatch_get_main_queue() options:@{
+    [self setStatus:@"Searching"];
+    self.central = [[CBCentralManager alloc] initWithDelegate:self queue:self.bluetoothQueue options:@{
         CBCentralManagerOptionShowPowerAlertKey: @NO,
     }];
     self.statsTimer = [NSTimer scheduledTimerWithTimeInterval:kX1StatsInterval target:self selector:@selector(logStats) userInfo:nil repeats:YES];
@@ -124,19 +162,30 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
     self.running = NO;
     [self.statsTimer invalidate];
     self.statsTimer = nil;
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(scan) object:nil];
-    if (self.central.state == CBManagerStatePoweredOn) {
-        [self.central stopScan];
-        if (self.peripheral != nil) {
-            [self.central cancelPeripheralConnection:self.peripheral];
-        }
-    }
-    [self releaseAllButtons];
-    self.peripheral = nil;
-    self.central.delegate = nil;
+    CBCentralManager *central = self.central;
+    CBPeripheral *peripheral = self.peripheral;
     self.central = nil;
+    self.peripheral = nil;
+    // The relay takes one Apple TV connection and stops advertising while it has one; letting go here is
+    // what lets Moonlight (or the next launch) find it.
+    dispatch_sync(self.bluetoothQueue, ^{
+        central.delegate = nil;
+        if (central.state == CBManagerStatePoweredOn) {
+            [central stopScan];
+            if (peripheral != nil) {
+                [central cancelPeripheralConnection:peripheral];
+            }
+        }
+    });
+    [self releaseAllButtons];
     self.connected = NO;
-    BrowserDiagInfo(BrowserDiagCategoryInput, @"x1 stop", self.trace, nil);
+    [self setStatus:[BrowserX1MouseController isEnabledInSettings] ? @"Paused" : @"Off"];
+    BrowserDiagInfo(BrowserDiagCategoryInput, @"x1 stop", self.trace, @"relay connection released");
+}
+
+/// Runs a delegate call on the main queue (UI lives there); movement goes through deliverMove instead.
+- (void)onMain:(dispatch_block_t)block {
+    dispatch_async(dispatch_get_main_queue(), block);
 }
 
 - (void)logStats {
@@ -144,9 +193,10 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
         return;
     }
     BrowserDiagInfo(BrowserDiagCategoryInput, @"x1 stats", self.trace,
-                    [NSString stringWithFormat:@"connected=%@ xyReports=%lu buttonReports=%lu clicks=%lu travel=(%ld,%ld) counts",
-                     self.connected ? @"yes" : @"no", (unsigned long)self.reportCountXY, (unsigned long)self.reportCountButtons,
-                     (unsigned long)self.clicks, (long)self.travelX, (long)self.travelY]);
+                    [NSString stringWithFormat:@"connected=%@ xyReports=%lu merged=%lu buttonReports=%lu clicks=%lu travel=(%ld,%ld) counts speed=%.2f status=%@",
+                     self.connected ? @"yes" : @"no", (unsigned long)self.reportCountXY, (unsigned long)self.mergedMoves,
+                     (unsigned long)self.reportCountButtons, (unsigned long)self.clicks, (long)self.travelX, (long)self.travelY,
+                     [BrowserX1MouseController speed], [BrowserX1MouseController statusText]]);
 }
 
 #pragma mark - Scanning and connecting
@@ -164,16 +214,20 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
         [self connectTo:already.firstObject];
         return;
     }
+    [self setStatus:@"Searching"];
     BrowserDiagInfo(BrowserDiagCategoryInput, @"x1 scan", self.trace, @"looking for the X1 service");
     [self.central scanForPeripheralsWithServices:@[service] options:@{CBCentralManagerScanOptionAllowDuplicatesKey: @NO}];
 }
 
 - (void)scheduleRescan {
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(scan) object:nil];
-    [self performSelector:@selector(scan) withObject:nil afterDelay:kX1RescanDelay];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kX1RescanDelay * NSEC_PER_SEC)), self.bluetoothQueue, ^{
+        [weakSelf scan];
+    });
 }
 
 - (void)connectTo:(CBPeripheral *)peripheral {
+    [self setStatus:@"Connecting"];
     self.peripheral = peripheral;
     peripheral.delegate = self;
     [self.reportKinds removeAllObjects];
@@ -186,6 +240,7 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
         [self scan];
         return;
     }
+    [self setStatus:central.state == CBManagerStateUnauthorized ? @"Bluetooth not allowed" : @"Bluetooth off"];
     if (central.state == CBManagerStateUnauthorized) {
         BrowserDiagWarn(BrowserDiagCategoryInput, @"x1 bluetooth denied", self.trace, @"Bluetooth permission refused for this app");
     }
@@ -220,9 +275,15 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
         BrowserDiagInfo(BrowserDiagCategoryInput, @"x1 disconnected", self.trace, peripheral.name ?: @"?");
     }
     [self releaseAllButtons];
-    self.peripheral = nil;
     [self setConnectedState:NO name:peripheral.name];
-    [self scheduleRescan];
+    if (!self.running) {
+        self.peripheral = nil;
+        return;
+    }
+    // As X1Kit does: leave a connect request standing for the same relay. It has no timeout and completes
+    // the moment the relay advertises again (power cycle, out of range and back), faster than a rescan.
+    BrowserDiagInfo(BrowserDiagCategoryInput, @"x1 reconnect", self.trace, @"pending connect to the same relay");
+    [self connectTo:peripheral];
 }
 
 #pragma mark - GATT setup
@@ -360,7 +421,10 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
         }
         [self handleButtons:(BrowserX1MouseButtons)(b[0] & 0x07)];
         if (wheel != 0) {
-            [self.delegate x1Mouse:self didScrollWheel:wheel];
+            [self flushPendingMove];
+            [self onMain:^{
+                [self.delegate x1Mouse:self didScrollWheel:wheel];
+            }];
         }
         return;
     }
@@ -375,8 +439,47 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
     }
     self.travelX += labs(dx);
     self.travelY += labs(dy);
+    self.pendingDX += dx;
+    self.pendingDY += dy;
+    if (self.moveDeliveryScheduled) {
+        self.mergedMoves++;
+        return;
+    }
+    self.moveDeliveryScheduled = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self deliverPendingMoveOnMain];
+    });
+}
+
+/// Main queue: takes whatever movement has piled up so far, in one piece.
+- (void)deliverPendingMoveOnMain {
+    __block NSInteger dx = 0, dy = 0;
+    dispatch_sync(self.bluetoothQueue, ^{
+        dx = self.pendingDX;
+        dy = self.pendingDY;
+        self.pendingDX = 0;
+        self.pendingDY = 0;
+        self.moveDeliveryScheduled = NO;
+    });
+    if (dx == 0 && dy == 0) {
+        return;
+    }
     CGFloat speed = [BrowserX1MouseController speed];
     [self.delegate x1Mouse:self didMoveByDelta:CGPointMake(dx * speed, dy * speed)];
+}
+
+/// Bluetooth queue: a click must land where the pointer is, so pending movement goes first.
+- (void)flushPendingMove {
+    if (self.pendingDX == 0 && self.pendingDY == 0) {
+        return;
+    }
+    NSInteger dx = self.pendingDX, dy = self.pendingDY;
+    self.pendingDX = 0;
+    self.pendingDY = 0;
+    CGFloat speed = [BrowserX1MouseController speed];
+    [self onMain:^{
+        [self.delegate x1Mouse:self didMoveByDelta:CGPointMake(dx * speed, dy * speed)];
+    }];
 }
 
 - (void)handleButtons:(BrowserX1MouseButtons)buttons {
@@ -391,7 +494,10 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
             BrowserDiagInfo(BrowserDiagCategoryInput, @"x1 button", self.trace,
                             [NSString stringWithFormat:@"%@ %@", button == BrowserX1MouseButtonLeft ? @"left" : (button == BrowserX1MouseButtonRight ? @"right" : @"middle"),
                              pressed ? @"down" : @"up"]);
-            [self.delegate x1Mouse:self button:button pressed:pressed];
+            [self flushPendingMove];
+            [self onMain:^{
+                [self.delegate x1Mouse:self button:button pressed:pressed];
+            }];
         }
     }
 }
@@ -404,13 +510,18 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
 }
 
 - (void)setConnectedState:(BOOL)connected name:(NSString *)name {
+    if (connected) {
+        [self setStatus:[NSString stringWithFormat:@"Connected (%@)", name ?: @"X1"]];
+    }
     if (self.connected == connected) {
         return;
     }
     self.connected = connected;
-    if ([self.delegate respondsToSelector:@selector(x1Mouse:connectionDidChange:name:)]) {
-        [self.delegate x1Mouse:self connectionDidChange:connected name:name];
-    }
+    [self onMain:^{
+        if ([self.delegate respondsToSelector:@selector(x1Mouse:connectionDidChange:name:)]) {
+            [self.delegate x1Mouse:self connectionDidChange:connected name:name];
+        }
+    }];
 }
 
 @end

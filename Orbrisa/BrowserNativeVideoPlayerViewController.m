@@ -118,6 +118,21 @@ static NSString *BrowserNativePlayerPressPhaseString(UIPressPhase phase) {
     if (self.requestHeaders.count == 0 && self.requestCookies.count == 0) {
         return [AVPlayerItem playerItemWithURL:URL];
     }
+    NSString *host = URL.host.lowercaseString ?: @"";
+    if ([host hasSuffix:@"googlevideo.com"] || [host hasSuffix:@"youtube.com"]) {
+        // YouTube's HLS manifests are signed in the URL and need no cookies. Their video pieces answer with a
+        // redirect to another server, and AVPlayer refuses redirects for pieces of a playlist that came through
+        // a custom-scheme loader (diag 1.4.1: CoreMediaErrorDomain -12881 "custom url not redirect" on the
+        // first piece while our own preflight, which follows redirects, got 200). SmartTube hands AVPlayer the
+        // plain manifest address; so do we, with the client's user agent only.
+        NSMutableDictionary *options = [NSMutableDictionary dictionary];
+        NSString *userAgent = self.requestHeaders[@"User-Agent"];
+        if (userAgent.length > 0) {
+            options[@"AVURLAssetHTTPUserAgentKey"] = userAgent;
+        }
+        [self log:@"youtube direct (no loader, no cookies) ua=%@ url=%@", userAgent.length > 0 ? @"yes" : @"no", URL.absoluteString ?: @""];
+        return [AVPlayerItem playerItemWithAsset:[AVURLAsset URLAssetWithURL:URL options:options]];
+    }
     NSMutableDictionary *assetOptions = [NSMutableDictionary dictionary];
     NSMutableDictionary *directHeaders = [self.requestHeaders mutableCopy];
     [directHeaders removeObjectForKey:@"Cookie"];

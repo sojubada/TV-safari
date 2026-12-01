@@ -16,6 +16,8 @@
 #import "BrowserPreferencesStore.h"
 #import "BrowserRemoteInputController.h"
 #import "BrowserX1MouseController.h"
+#import "BrowserMouseModalNavigator.h"
+#import "BrowserNativeVideoPlayerViewController.h"
 #import "BrowserSessionStore.h"
 #import "BrowserTabViewModel.h"
 #import "BrowserTabCoordinator.h"
@@ -539,6 +541,7 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
 @interface ViewController () <BrowserHardwareKeyboardControllerDelegate, BrowserMenuCoordinatorHost, BrowserPageActionCoordinatorHost, BrowserRemoteInputControllerHost, BrowserTabCoordinatorHost, BrowserTabOverviewControllerHost, BrowserTopBarViewDelegate, BrowserVideoPlaybackCoordinatorHost, BrowserX1MouseControllerDelegate>
 
 @property (nonatomic) BrowserX1MouseController *x1MouseController;
+@property (nonatomic) BrowserMouseModalNavigator *mouseModalNavigator;
 
 @property (nonatomic) BrowserDOMInteractionService *domInteractionService;
 @property (nonatomic) BrowserMenuCoordinator *menuCoordinator;
@@ -682,6 +685,16 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
     self.x1MouseController = [BrowserX1MouseController new];
     self.x1MouseController.delegate = self;
     [self.x1MouseController start];
+    self.mouseModalNavigator = [[BrowserMouseModalNavigator alloc] initWithCursorImage:self.remoteInputController.cursorView.image
+                                                                                 size:self.remoteInputController.cursorView.bounds.size];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleX1MouseSettingsDidChange:)
+                                                 name:BrowserX1MouseSettingsDidChangeNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(handleApplicationDidBecomeActiveForMouse:)
+                                                 name:UIApplicationDidBecomeActiveNotification
+                                               object:nil];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(handleApplicationWillResignActive:)
@@ -804,6 +817,21 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
 
 #pragma mark - Notifications
 
+- (void)handleApplicationDidBecomeActiveForMouse:(NSNotification *)notification {
+    (void)notification;
+    [self.x1MouseController start];
+}
+
+- (void)handleX1MouseSettingsDidChange:(NSNotification *)notification {
+    (void)notification;
+    if ([BrowserX1MouseController isEnabledInSettings]) {
+        [self.x1MouseController start];
+    } else {
+        [self.x1MouseController stop];
+        [self.mouseModalNavigator end];
+    }
+}
+
 - (void)handleApplicationWillResignActive:(NSNotification *)notification {
     (void)notification;
     BrowserDiagInfo(BrowserDiagCategoryLifecycle, @"app", nil, @"resign-active");
@@ -814,6 +842,10 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
 - (void)handleApplicationDidEnterBackground:(NSNotification *)notification {
     (void)notification;
     BrowserDiagInfo(BrowserDiagCategoryLifecycle, @"app", nil, @"background");
+    // The relay serves one Apple TV app at a time and stops advertising while connected: let it go so
+    // Moonlight (or any other X1 app) can take it. Not on resign-active alone, which also fires for
+    // system overlays that come and go without leaving the app.
+    [self.x1MouseController stop];
     [self.tabCoordinator persistSession];
     [self.tabCoordinator updateTopShelf];
 }
@@ -2239,30 +2271,136 @@ static CGFloat const kShowTopBarButtonHitSlop = 24.0;
 
 #pragma mark - Mouse (X1 relay)
 
+/// Where mouse input goes: the top window if one is shown (question window, slider, player), else the page.
+typedef NS_ENUM(NSInteger, BrowserMouseTarget) {
+    BrowserMouseTargetPage = 0,
+    BrowserMouseTargetModal,
+    BrowserMouseTargetPlayer,
+    BrowserMouseTargetIgnore,   // a window is opening or closing
+};
+
+- (UIViewController *)topPresentedViewControllerForMouse {
+    UIViewController *top = self.presentedViewController;
+    while (top.presentedViewController != nil) {
+        top = top.presentedViewController;
+    }
+    return top;
+}
+
+- (BrowserMouseTarget)mouseTargetWithController:(UIViewController * _Nullable * _Nonnull)controller {
+    UIViewController *top = [self topPresentedViewControllerForMouse];
+    *controller = top;
+    if (top == nil) {
+        [self.mouseModalNavigator end];
+        return BrowserMouseTargetPage;
+    }
+    if (top.isBeingDismissed || top.isBeingPresented || top.view.window == nil) {
+        return BrowserMouseTargetIgnore;
+    }
+    if ([top isKindOfClass:[BrowserNativeVideoPlayerViewController class]] || [top isKindOfClass:[BrowserVLCPlayerViewController class]]) {
+        [self.mouseModalNavigator end];
+        return BrowserMouseTargetPlayer;
+    }
+    return BrowserMouseTargetModal;
+}
+
 - (void)x1Mouse:(BrowserX1MouseController *)mouse didMoveByDelta:(CGPoint)delta {
-    [self.remoteInputController handleExternalPointerDelta:delta];
+    UIViewController *top = nil;
+    switch ([self mouseTargetWithController:&top]) {
+        case BrowserMouseTargetPage:
+            [self.remoteInputController handleExternalPointerDelta:delta];
+            break;
+        case BrowserMouseTargetModal:
+            [self.mouseModalNavigator moveBy:delta inController:top];
+            break;
+        case BrowserMouseTargetPlayer:
+        case BrowserMouseTargetIgnore:
+            break;
+    }
 }
 
 - (void)x1Mouse:(BrowserX1MouseController *)mouse button:(BrowserX1MouseButtons)button pressed:(BOOL)pressed {
-    // Acting on release, like a click; a held button does nothing until it comes up.
+    UIViewController *top = nil;
+    BrowserMouseTarget target = [self mouseTargetWithController:&top];
     if (pressed) {
+        // Acting on release, like a click; the press only arms a drag on the page.
+        if (target == BrowserMouseTargetPage && button == BrowserX1MouseButtonLeft) {
+            [self.remoteInputController handleExternalPrimaryButtonDown];
+        }
         return;
     }
-    switch (button) {
-        case BrowserX1MouseButtonLeft:
-            [self.remoteInputController handleExternalPrimaryClick];
+    switch (target) {
+        case BrowserMouseTargetPage:
+            switch (button) {
+                case BrowserX1MouseButtonLeft:
+                    [self.remoteInputController handleExternalPrimaryClick];
+                    break;
+                case BrowserX1MouseButtonRight:
+                    [self.remoteInputController handleExternalSecondaryClick];
+                    break;
+                case BrowserX1MouseButtonMiddle:
+                    [self.remoteInputController handleExternalMiddleClick];
+                    break;
+            }
             break;
-        case BrowserX1MouseButtonRight:
-            [self.remoteInputController handleExternalSecondaryClick];
+        case BrowserMouseTargetModal:
+            if (button == BrowserX1MouseButtonLeft) {
+                [self.mouseModalNavigator primaryClickInController:top];
+            } else if (button == BrowserX1MouseButtonRight) {
+                [self.mouseModalNavigator secondaryClickInController:top];
+            }
             break;
-        case BrowserX1MouseButtonMiddle:
-            [self.remoteInputController handleExternalMiddleClick];
+        case BrowserMouseTargetPlayer:
+            [self handleMouseButton:button inPlayer:top];
             break;
+        case BrowserMouseTargetIgnore:
+            BrowserDiagInfo(BrowserDiagCategoryInput, @"mouse click ignored", nil,
+                            [NSString stringWithFormat:@"%@ is opening or closing", NSStringFromClass(top.class)]);
+            break;
+    }
+}
+
+- (void)handleMouseButton:(BrowserX1MouseButtons)button inPlayer:(UIViewController *)player {
+    BrowserDiagInfo(BrowserDiagCategoryInput, @"mouse player", nil,
+                    [NSString stringWithFormat:@"%@ in %@", button == BrowserX1MouseButtonLeft ? @"play/pause" : (button == BrowserX1MouseButtonRight ? @"close" : @"middle"),
+                     NSStringFromClass(player.class)]);
+    if ([player isKindOfClass:[BrowserNativeVideoPlayerViewController class]]) {
+        BrowserNativeVideoPlayerViewController *native = (BrowserNativeVideoPlayerViewController *)player;
+        if (button == BrowserX1MouseButtonLeft) {
+            [native togglePlayback];
+        } else if (button == BrowserX1MouseButtonRight) {
+            [native closePlayer];
+        }
+    } else if ([player isKindOfClass:[BrowserVLCPlayerViewController class]]) {
+        BrowserVLCPlayerViewController *vlc = (BrowserVLCPlayerViewController *)player;
+        if (button == BrowserX1MouseButtonLeft) {
+            [vlc togglePlayback];
+        } else if (button == BrowserX1MouseButtonRight) {
+            [vlc close];
+        }
     }
 }
 
 - (void)x1Mouse:(BrowserX1MouseController *)mouse didScrollWheel:(NSInteger)notches {
-    [self.remoteInputController handleExternalWheel:notches];
+    UIViewController *top = nil;
+    switch ([self mouseTargetWithController:&top]) {
+        case BrowserMouseTargetPage:
+            [self.remoteInputController handleExternalWheel:notches];
+            break;
+        case BrowserMouseTargetModal:
+            [self.mouseModalNavigator wheel:notches inController:top];
+            break;
+        case BrowserMouseTargetPlayer:
+            // One notch = 10 s, away from the user = forward.
+            if ([top isKindOfClass:[BrowserNativeVideoPlayerViewController class]]) {
+                [(BrowserNativeVideoPlayerViewController *)top skipByInterval:10.0 * notches];
+            } else if ([top isKindOfClass:[BrowserVLCPlayerViewController class]]) {
+                [(BrowserVLCPlayerViewController *)top jumpBy:10.0 * notches];
+            }
+            break;
+        case BrowserMouseTargetIgnore:
+            break;
+    }
 }
 
 - (void)x1Mouse:(BrowserX1MouseController *)mouse connectionDidChange:(BOOL)connected name:(NSString *)name {
@@ -2270,6 +2408,19 @@ static CGFloat const kShowTopBarButtonHitSlop = 24.0;
         // Show where the pointer is the moment the mouse comes in.
         [self.remoteInputController handleExternalPointerDelta:CGPointZero];
     }
+}
+
+- (void)browserRemoteInputControllerHoverStateAtCursorPoint:(CGPoint)point completion:(void (^)(BOOL overLink))completion {
+    if (self.webview.request == nil) {
+        completion(NO);
+        return;
+    }
+    CGPoint webPoint = [self.view convertPoint:point toView:self.webview];
+    if (webPoint.y < 0) {
+        completion(NO);
+        return;
+    }
+    [self.pageActionCoordinator hoverStateAtDOMPoint:[self browserDOMPointForCursor] webView:self.webview completion:completion];
 }
 
 - (BOOL)browserRemoteInputControllerHandlePointerClickInTopBarAtPoint:(CGPoint)point {

@@ -52,6 +52,8 @@ NS_ASSUME_NONNULL_BEGIN
 @optional
 /// A mouse click landed on the top bar: press the button under the point. YES when one was pressed.
 - (BOOL)browserRemoteInputControllerHandlePointerClickInTopBarAtPoint:(CGPoint)point;
+/// Link-under-pointer check that does not wait for the page (mouse path). Completion on the main queue.
+- (void)browserRemoteInputControllerHoverStateAtCursorPoint:(CGPoint)point completion:(void (^)(BOOL overLink))completion;
 /// YES while a Bluetooth keyboard is typing into a field.
 - (BOOL)browserRemoteInputControllerHardwareTypingActive;
 /// A key from a Bluetooth keyboard, offered to the typing session first.
@@ -95,6 +97,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)handleExternalPointerDelta:(CGPoint)delta;
 /// Left click: the same as a single click of the clickpad, at the cursor, without waiting for a double click.
 - (void)handleExternalPrimaryClick;
+/// Left button went down: a move of more than a few points while it is held drags the page instead of clicking.
+- (void)handleExternalPrimaryButtonDown;
 /// Right click: Back / close, as the Menu button.
 - (void)handleExternalSecondaryClick;
 /// Middle click: the page menu, as a long press of Menu.

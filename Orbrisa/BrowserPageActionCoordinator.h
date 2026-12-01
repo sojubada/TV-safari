@@ -34,6 +34,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)init NS_UNAVAILABLE;
 
 - (NSString *)hoverStateAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView;
+- (void)hoverStateAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView completion:(void (^)(BOOL overLink))completion;
 - (BOOL)handlePageSelectionAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView;
 
 /// The Apple TV keyboard for a page field, skipping in-place keyboard typing

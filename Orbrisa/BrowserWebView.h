@@ -47,6 +47,11 @@ FOUNDATION_EXPORT NSString * const BrowserForceDarkPagesDidChangeNotification;
 /// desktop page reads at about half the size it has on a PC monitor. NSUserDefaults "PageZoomPercent", 100-200, default 150.
 + (NSUInteger)pageZoomPercent;
 + (void)setPageZoomPercent:(NSUInteger)percent;
+/// "Fit Page Width" (default on): a page whose text sits in a narrow fixed column is zoomed further, up to
+/// 200 %, so the column fills ~88 % of the screen. The Page Zoom setting is the minimum. NSUserDefaults "FitPageWidth".
+@property (class, nonatomic) BOOL fitsPageWidth;
+/// Runs a script without waiting; the answer arrives on the main queue (string or nil, error).
+- (void)evaluateJavaScript:(NSString *)script completion:(nullable void (^)(NSString * _Nullable result, NSError * _Nullable error))completion;
 
 - (instancetype)initWithCoder:(NSCoder *)coder NS_DESIGNATED_INITIALIZER;
 - (instancetype)initWithUserAgent:(NSString * _Nullable)userAgent

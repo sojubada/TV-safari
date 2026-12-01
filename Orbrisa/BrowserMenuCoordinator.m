@@ -5,6 +5,7 @@
 #import "BrowserPreferencesStore.h"
 #import "BrowserWebView.h"
 #import "BrowserTopBarView.h"
+#import "BrowserX1MouseController.h"
 
 static UIColor *MenuTextColor(void) {
     if (@available(tvOS 13, *)) {
@@ -1844,6 +1845,64 @@ static NSUInteger const kBrowserFontSizeMax = 200;
     return item;
 }
 
+- (BrowserAdvancedMenuItem *)fitPageWidthMenuItem {
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Fit Page Width")
+                                   value:^BOOL{ return BrowserWebView.fitsPageWidth; }
+                                 changed:^(BOOL on) { BrowserWebView.fitsPageWidth = on; }];
+}
+
+- (BrowserAdvancedMenuItem *)mouseEnabledMenuItem {
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Mouse (X1 Relay)")
+                                   value:^BOOL{ return [BrowserX1MouseController isEnabledInSettings]; }
+                                 changed:^(BOOL on) { [BrowserX1MouseController setEnabledInSettings:on]; }];
+}
+
+- (BrowserAdvancedMenuItem *)mouseSpeedMenuItem {
+    BrowserAdvancedMenuItem *item = [self advancedMenuItemWithTitle:BrowserLocalized(@"Mouse Speed")
+                                                              style:UIAlertActionStyleDefault
+                                                            handler:^{
+        BrowserGlassSliderViewController *slider = [BrowserGlassSliderViewController new];
+        const CGFloat low = 0.1, range = 1.9;   // 0.1 ... 2.0
+        slider.sliderTitle = BrowserLocalized(@"Mouse Speed");
+        slider.lowText = @"0.1";
+        slider.highText = @"2.0";
+        slider.lowSymbol = @"tortoise";
+        slider.highSymbol = @"hare";
+        slider.steps = 19.0;              // 0.1 steps
+        slider.pressStep = 0.1 / range;
+        slider.getValue = ^CGFloat{
+            return MIN(1.0, MAX(0.0, ([BrowserX1MouseController speed] - low) / range));
+        };
+        slider.setValue = ^(CGFloat value) {
+            CGFloat speed = low + lround(value * 19.0) * 0.1;
+            if (fabs(speed - [BrowserX1MouseController speed]) > 0.01) {
+                [BrowserX1MouseController setSpeed:speed];
+            }
+        };
+        slider.valueText = ^NSString *(CGFloat value) {
+            CGFloat speed = low + lround(value * 19.0) * 0.1;
+            return fabs(speed - 0.4) < 0.01 ? BrowserLocalized(@"0.4 (Default)") : [NSString stringWithFormat:@"%.1f", speed];
+        };
+        [self.host browserPresentViewController:slider];
+    }];
+    item.detailValue = ^NSString *{
+        return [NSString stringWithFormat:@"%.1f", [BrowserX1MouseController speed]];
+    };
+    return item;
+}
+
+- (BrowserAdvancedMenuItem *)mouseStatusMenuItem {
+    BrowserAdvancedMenuItem *item = [self advancedMenuItemWithTitle:BrowserLocalized(@"Mouse Status")
+                                                              style:UIAlertActionStyleDefault
+                                                            handler:^{
+        BrowserDiagInfo(BrowserDiagCategoryInput, @"x1 status", nil, [BrowserX1MouseController statusText]);
+    }];
+    item.detailValue = ^NSString *{
+        return [BrowserX1MouseController statusText];
+    };
+    return item;
+}
+
 - (BrowserAdvancedMenuItem *)liquidGlassIntensityMenuItem {
     BrowserAdvancedMenuItem *item = [self advancedMenuItemWithTitle:BrowserLocalized(@"Liquid Glass Intensity")
                                                               style:UIAlertActionStyleDefault
@@ -2016,7 +2075,14 @@ static NSUInteger const kBrowserFontSizeMax = 200;
             [self topNavigationVisibilityMenuItem],
             [self pageScalingMenuItem],
             [self pageZoomMenuItem],
+            [self fitPageWidthMenuItem],
             [self fontSizeMenuItem],
+        ]],
+        [BrowserAdvancedMenuSection sectionWithTitle:BrowserLocalized(@"Mouse")
+                                               items:@[
+            [self mouseEnabledMenuItem],
+            [self mouseSpeedMenuItem],
+            [self mouseStatusMenuItem],
         ]],
         [BrowserAdvancedMenuSection sectionWithTitle:BrowserLocalized(@"Remote Control")
                                                items:@[

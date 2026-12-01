@@ -40,7 +40,10 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
     if (webView == nil) {
         return @"";
     }
+    return [webView stringByEvaluatingJavaScriptFromString:[self resolvedElementScriptAtPoint:point body:body]] ?: @"";
+}
 
+- (NSString *)resolvedElementScriptAtPoint:(CGPoint)point body:(NSString *)body {
     NSInteger pointX = (NSInteger)llround(point.x);
     NSInteger pointY = (NSInteger)llround(point.y);
     NSString *script = [NSString stringWithFormat:
@@ -93,7 +96,7 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
                         kInteractiveElementSelector,
                         kEditableElementSelector,
                         body];
-    return [webView stringByEvaluatingJavaScriptFromString:script] ?: @"";
+    return script;
 }
 
 - (NSString *)evaluateEditableElementJavaScriptAtPoint:(CGPoint)point
@@ -149,6 +152,27 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
                                                               "candidate = candidate.parentElement;"
                                                           "}"
                                                           "return 'false';"];
+}
+
+static NSString * const kBrowserHoverBody =
+    @"var candidate = interactiveElement || resolvedElement;"
+    "while (candidate) {"
+        "if (candidate.matches && candidate.matches(interactiveSelector)) { return 'true'; }"
+        "candidate = candidate.parentElement;"
+    "}"
+    "return 'false';";
+
+- (void)hoverStateAtPoint:(CGPoint)point
+                  webView:(BrowserWebView *)webView
+               completion:(void (^)(BOOL overLink))completion {
+    if (webView == nil) {
+        completion(NO);
+        return;
+    }
+    [webView evaluateJavaScript:[self resolvedElementScriptAtPoint:point body:kBrowserHoverBody]
+                     completion:^(NSString *result, NSError *error) {
+        completion(error == nil && [result isEqualToString:@"true"]);
+    }];
 }
 
 - (NSString *)javaScriptEscapedString:(NSString *)string {

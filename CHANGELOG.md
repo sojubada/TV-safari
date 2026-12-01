@@ -2,6 +2,23 @@
 
 All notable changes to Orbrisa. The format follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [1.4.2] – 2026-12-01
+
+### Fixed
+- **Page Zoom had no effect** (device check on 1.4.1: 150 % looked like 100 %; photos measure a 1920-wide layout). `setPageZoom:` works like CSS zoom on the Mac but does not change the layout on iOS-family WebKit. Pages are now zoomed with `_setViewScale:`, the call Safari on iPhone/iPad uses for its page zoom (the page lays out narrower and is drawn full width). After applying, the page's layout width is read back; if it did not change, `setPageZoom:` and then CSS zoom are tried. Log: `UI page zoom applied= via= layoutWidth= expected= ok|NO EFFECT`.
+- **Mouse froze while a question window was open** (favourites list, "Exit App?"): every move and left click was dropped while any window was shown, and right click went to the page behind it. Now a pointer is drawn above the window, the item under it gets focus, left click runs it (alert action, button, table/collection row, text field → keyboard), right click = Cancel/close, wheel steps through the items. New file `BrowserMouseModalNavigator`. Log: `Input mouse modal / mouse focus / mouse modal click`.
+- **Whole app stalled 14-34 s with the mouse** (diag 1.4.1, YouTube watch pages): each mouse report asked the page "is there a link under the pointer" and waited up to 2 s for the answer. The check no longer waits, runs at most 10 times a second and one at a time. Bluetooth now runs on its own queue and movement is merged, so a busy main thread gets one move instead of hundreds queued, and no burst of delayed clicks.
+- **YouTube: AVPlayer refused the stream** with CoreMediaErrorDomain -12881 "custom url not redirect" after the visionOS manifest was obtained (first successful extraction). YouTube's video pieces redirect to another server, which AVPlayer does not allow for playlists served through our custom-scheme loader. googlevideo/youtube HLS now goes to AVPlayer directly (no loader, no cookies, client user agent), as SmartTube does.
+
+### Added
+- **Fit Page Width** (Display section, default on): pages that keep their text in a narrow fixed column (Naver news ~1300 px, Naver blog ~700 px) are zoomed further so the column fills ~88 % of the TV, up to 200 %. The text blocks of the first screens are measured (same-origin frames included); pages that already fill the width keep the Page Zoom setting, which is the minimum. Log: `UI fit page width <host> column= of= -> %`.
+- **Mouse section** in Settings: on/off, speed (0.1-2.0, default **0.4** = Moonlight's divisor 2.5; was 1.0), connection status.
+- Mouse: left-button drag scrolls the page (no click on release); in the video players left = play/pause, right = close, wheel = ±10 s per notch.
+
+### Changed
+- The relay connection is released when the app goes to the background and taken back when it returns. The relay serves one Apple TV app at a time and stops advertising while connected, so Moonlight could not find it while the browser held it.
+- After a disconnect a connect request for the same relay stays pending (as X1Kit does) instead of a rescan 2 s later.
+
 ## [1.4.1] – 2026-11-25
 
 ### Fixed

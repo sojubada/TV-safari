@@ -50,6 +50,10 @@ static UIColor *BrowserPageActionTextColor(void) {
     return [self.domInteractionService evaluateHoverStateJavaScriptAtPoint:point webView:webView];
 }
 
+- (void)hoverStateAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView completion:(void (^)(BOOL overLink))completion {
+    [self.domInteractionService hoverStateAtPoint:point webView:webView completion:completion];
+}
+
 - (BOOL)handleTargetBlankLinkAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView {
     NSDictionary *linkInfo = [self.domInteractionService linkInfoAtDOMPoint:point webView:webView];
     NSString *href = [linkInfo[@"href"] isKindOfClass:[NSString class]] ? linkInfo[@"href"] : @"";

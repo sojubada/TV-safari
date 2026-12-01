@@ -18,6 +18,10 @@ NS_ASSUME_NONNULL_BEGIN
                                                    body:(NSString *)body;
 - (NSString *)evaluateHoverStateJavaScriptAtPoint:(CGPoint)point
                                            webView:(BrowserWebView *)webView;
+/// Same question without waiting: the mouse asks it many times a second and must never block the main thread.
+- (void)hoverStateAtPoint:(CGPoint)point
+                  webView:(BrowserWebView *)webView
+               completion:(void (^)(BOOL overLink))completion;
 - (NSString *)javaScriptEscapedString:(NSString *)string;
 /// Scrolls the scrollable box under the point (or the window), for pages
 /// that scroll inside a container. YES when something moved.

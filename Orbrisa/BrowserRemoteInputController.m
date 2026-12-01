@@ -1,5 +1,7 @@
 #import "BrowserRemoteInputController.h"
 #import "BrowserLog.h"
+#import "BrowserDiagnosticsLog.h"
+#import <QuartzCore/QuartzCore.h>
 
 // The JavaScript scroll fallback runs synchronously (it pumps the run loop until
 // WebKit answers), so it must never be driven at display-link rate. Deltas are
@@ -58,6 +60,12 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
 @property (nonatomic, weak) id<BrowserRemoteInputControllerHost> host;
 @property (nonatomic, weak) UIView *rootView;
 @property (nonatomic, readwrite) UIImageView *cursorView;
+// Mouse: drag with the left button, and the non-blocking link check.
+@property (nonatomic) BOOL externalPrimaryHeld;
+@property (nonatomic) BOOL externalDragging;
+@property (nonatomic) CGFloat externalDragDistance;
+@property (nonatomic) BOOL hoverCheckInFlight;
+@property (nonatomic) CFTimeInterval hoverCheckStarted;
 @property (nonatomic, readwrite) UIPanGestureRecognizer *manualScrollPanRecognizer;
 @property (nonatomic, readwrite) UITapGestureRecognizer *playPauseDoubleTapRecognizer;
 @property (nonatomic, readwrite, getter=isCursorModeEnabled) BOOL cursorModeEnabled;
@@ -1240,19 +1248,43 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
 static const CGFloat kBrowserMouseWheelStep = 120.0;
 
 - (void)updateCursorImageForHover {
-    self.cursorView.image = BrowserDefaultCursor();
     if ([self.host browserRemoteInputControllerTabOverviewVisible]) {
-        if ([self.host browserRemoteInputControllerTabOverviewContainsPoint:self.cursorView.frame.origin]) {
-            self.cursorView.image = BrowserPointerCursor();
-        }
+        BOOL inside = [self.host browserRemoteInputControllerTabOverviewContainsPoint:self.cursorView.frame.origin];
+        self.cursorView.image = inside ? BrowserPointerCursor() : BrowserDefaultCursor();
         return;
     }
-    if (self.cursorModeEnabled && self.cursorView.frame.origin.y >= [self topBarBottomEdge]) {
-        NSString *containsLink = [self.host browserRemoteInputControllerHoverStateAtCursorPoint:self.cursorView.frame.origin];
-        if ([containsLink isEqualToString:@"true"]) {
-            self.cursorView.image = BrowserPointerCursor();
-        }
+    if (!self.cursorModeEnabled || self.cursorView.frame.origin.y < [self topBarBottomEdge]) {
+        self.cursorView.image = BrowserDefaultCursor();
+        return;
     }
+    if (![self.host respondsToSelector:@selector(browserRemoteInputControllerHoverStateAtCursorPoint:completion:)]) {
+        return;
+    }
+    // At most ten questions a second and one at a time; the page answering late (or never, if its process
+    // died) must not hold the main thread. 1.4.1 waited up to 2 s per mouse report here (34 s stalls).
+    CFTimeInterval now = CACurrentMediaTime();
+    if ((self.hoverCheckInFlight && now - self.hoverCheckStarted < 1.5) || now - self.hoverCheckStarted < 0.1) {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(updateCursorImageForHover) object:nil];
+        [self performSelector:@selector(updateCursorImageForHover) withObject:nil afterDelay:0.12];
+        return;
+    }
+    self.hoverCheckInFlight = YES;
+    self.hoverCheckStarted = now;
+    __weak typeof(self) weakSelf = self;
+    [self.host browserRemoteInputControllerHoverStateAtCursorPoint:self.cursorView.frame.origin completion:^(BOOL overLink) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        strongSelf.hoverCheckInFlight = NO;
+        strongSelf.cursorView.image = overLink ? BrowserPointerCursor() : BrowserDefaultCursor();
+    }];
+}
+
+- (void)handleExternalPrimaryButtonDown {
+    self.externalPrimaryHeld = YES;
+    self.externalDragging = NO;
+    self.externalDragDistance = 0.0;
 }
 
 - (void)handleExternalPointerDelta:(CGPoint)delta {
@@ -1260,6 +1292,22 @@ static const CGFloat kBrowserMouseWheelStep = 120.0;
         return;
     }
     [self noteCursorActivity];
+    if (self.externalPrimaryHeld && ![self.host browserRemoteInputControllerTabOverviewVisible]) {
+        self.externalDragDistance += hypot(delta.x, delta.y);
+        if (!self.externalDragging && self.externalDragDistance > 12.0 &&
+            self.cursorView.frame.origin.y >= [self topBarBottomEdge] && [self canPerformCustomScroll]) {
+            self.externalDragging = YES;
+            BrowserDiagInfo(BrowserDiagCategoryInput, @"mouse drag", nil, @"start: page follows the pointer");
+        }
+        if (self.externalDragging) {
+            // Grab and pull: the page moves with the hand, the pointer stays put.
+            CGPoint scrollDelta = CGPointMake(-delta.x, -delta.y);
+            if (![self applyManualScrollDelta:scrollDelta]) {
+                [self.host browserRemoteInputControllerScrollActiveContainerByDelta:scrollDelta atCursorPoint:self.cursorView.frame.origin];
+            }
+            return;
+        }
+    }
     // The remote may have left the bar in focus mode; the mouse takes over the pointer.
     if ([self.host browserRemoteInputControllerTopBarFocusActive]) {
         [self.host browserRemoteInputControllerDeactivateTopBarFocus];
@@ -1288,6 +1336,14 @@ static const CGFloat kBrowserMouseWheelStep = 120.0;
 }
 
 - (void)handleExternalPrimaryClick {
+    BOOL wasDragging = self.externalDragging;
+    self.externalPrimaryHeld = NO;
+    self.externalDragging = NO;
+    if (wasDragging) {
+        BrowserDiagInfo(BrowserDiagCategoryInput, @"mouse drag", nil,
+                        [NSString stringWithFormat:@"end after %.0f pt; no click", self.externalDragDistance]);
+        return;
+    }
     [self noteCursorActivity];
     if ([self.host browserRemoteInputControllerPresentedViewController] != nil) {
         return;

@@ -31,6 +31,9 @@ typedef NS_OPTIONS(uint8_t, BrowserX1MouseButtons) {
 ///     0x2A4D Report + 0x2908 {0x01,0x01}  buttons (b0) + wheel (b1, Int8); 5-byte form: b1..b3 XY, b4 wheel
 /// The app is the central (the only role tvOS allows); nothing is paired in tvOS Settings.
 /// Every step is written to the diagnostics log (category Input) so a failure can be read without a new build.
+/// Posted (main queue) when the on/off setting changes, so the owner can start or stop.
+FOUNDATION_EXPORT NSString * const BrowserX1MouseSettingsDidChangeNotification;
+
 @interface BrowserX1MouseController : NSObject
 
 @property (nonatomic, weak, nullable) id<BrowserX1MouseControllerDelegate> delegate;
@@ -38,8 +41,12 @@ typedef NS_OPTIONS(uint8_t, BrowserX1MouseButtons) {
 
 /// NSUserDefaults "BrowserX1MouseEnabled" (default YES). Off: no Bluetooth use at all, so no permission prompt.
 + (BOOL)isEnabledInSettings;
-/// NSUserDefaults "BrowserX1MouseSpeed" (default 1.0, 0.2…5.0): points per mouse count.
++ (void)setEnabledInSettings:(BOOL)enabled;
+/// NSUserDefaults "BrowserX1MouseSpeed" (default 0.4 = Moonlight's divisor 2.5, 0.1…3.0): points per mouse count.
 + (CGFloat)speed;
++ (void)setSpeed:(CGFloat)speed;
+/// Short state for the menu: Off / Bluetooth off / Searching / Connecting / Connected (name).
++ (NSString *)statusText;
 
 - (void)start;
 - (void)stop;

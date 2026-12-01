@@ -1005,6 +1005,13 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 @property (nonatomic, strong) BrowserMediaMessageHandler *mediaMessageHandler;
 @property (nonatomic, weak) id mediaUserContentController;
 @property (nonatomic, strong) NSMutableSet<NSString *> *advertStreamURLs;
+/// Zoom that "Fit Page Width" worked out for the page on show (0 = none, the Page Zoom setting applies).
+@property (nonatomic) CGFloat fitZoom;
+/// Zoom currently applied to the page, and how.
+@property (nonatomic) CGFloat appliedZoom;
+@property (nonatomic, copy) NSString *appliedZoomMethod;
+/// Counts navigations so that a late measurement of an older page is dropped.
+@property (nonatomic) NSUInteger zoomGeneration;
 
 @end
 
@@ -1027,9 +1034,26 @@ static const NSUInteger kBrowserPageZoomDefault = 150;
     [NSNotificationCenter.defaultCenter postNotificationName:kBrowserPageZoomDidChangeNotification object:nil];
 }
 
+static NSString * const kBrowserFitPageWidthKey = @"FitPageWidth";
+
++ (BOOL)fitsPageWidth {
+    NSNumber *value = [NSUserDefaults.standardUserDefaults objectForKey:kBrowserFitPageWidthKey];
+    return value == nil ? YES : value.boolValue;
+}
+
++ (void)setFitsPageWidth:(BOOL)fits {
+    [NSUserDefaults.standardUserDefaults setBool:fits forKey:kBrowserFitPageWidthKey];
+    BrowserDiagInfo(BrowserDiagCategoryUI, @"fit page width", nil, fits ? @"on" : @"off");
+    [NSNotificationCenter.defaultCenter postNotificationName:kBrowserPageZoomDidChangeNotification object:nil];
+}
+
 - (void)handlePageZoomDidChange:(NSNotification *)notification {
     (void)notification;
+    if (![BrowserWebView fitsPageWidth]) {
+        self.fitZoom = 0.0;
+    }
     [self applyPageScalingIfNeeded];
+    [self measurePageForFitAfterDelay:0.6];
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1609,6 +1633,22 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     return BrowserStringFromJavaScriptResult(evaluationResult);
 }
 
+- (void)evaluateJavaScript:(NSString *)script completion:(void (^)(NSString *result, NSError *error))completion {
+    SEL selector = NSSelectorFromString(@"evaluateJavaScript:completionHandler:");
+    if (script.length == 0 || self.runtimeWebView == nil || ![self.runtimeWebView respondsToSelector:selector]) {
+        if (completion != nil) {
+            completion(nil, [NSError errorWithDomain:@"BrowserWebView" code:1 userInfo:@{NSLocalizedDescriptionKey: @"no web view"}]);
+        }
+        return;
+    }
+    // No run loop pumping: the answer comes back on the main queue whenever the page gives it.
+    ((void (*)(id, SEL, id, id))objc_msgSend)(self.runtimeWebView, selector, script, ^(id result, NSError *error) {
+        if (completion != nil) {
+            completion(BrowserStringFromJavaScriptResult(result), error);
+        }
+    });
+}
+
 // YouTube's front page takes the web content process down within seconds when
 // the page may use AVFoundation (diag log 1.3.4: deaths=1..12 on youtube.com
 // and m.youtube.com, none with media off). Its videos play through the native
@@ -1800,6 +1840,62 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     [self applyPageScalingIfNeeded];
 }
 
+// How a page is made bigger on tvOS (diag 1.4.1: Page Zoom 150 % had no visible effect).
+//   1. _setViewScale: - what Safari on iPhone/iPad uses for its page zoom: the page lays out for a narrower
+//      window (1920 / scale) and is then drawn at full width, so text, pictures and layout all grow.
+//   2. setPageZoom:   - public API, works like CSS zoom on the Mac; on iOS-family WebKit it may do nothing.
+//   3. CSS zoom on <html> as the last resort.
+// After applying, window.innerWidth is read back; if it did not change as expected the method is marked as
+// not working for this run and the next one is used. Every result is one line in the log (category UI).
+typedef NS_ENUM(NSInteger, BrowserZoomMethod) {
+    BrowserZoomMethodViewScale = 0,
+    BrowserZoomMethodPageZoom = 1,
+    BrowserZoomMethodCSS = 2,
+};
+static BrowserZoomMethod sBrowserZoomMethod = BrowserZoomMethodViewScale;
+
+static NSString *BrowserZoomMethodName(BrowserZoomMethod method) {
+    switch (method) {
+        case BrowserZoomMethodViewScale: return @"viewScale";
+        case BrowserZoomMethodPageZoom: return @"pageZoom";
+        case BrowserZoomMethodCSS: return @"css";
+    }
+    return @"?";
+}
+
+- (CGFloat)targetZoom {
+    CGFloat base = [BrowserWebView pageZoomPercent] / 100.0;
+    if (self.fitZoom > 0.0 && [BrowserWebView fitsPageWidth]) {
+        return MIN(2.0, MAX(base, self.fitZoom));
+    }
+    return base;
+}
+
+- (void)setZoom:(CGFloat)zoom method:(BrowserZoomMethod)method {
+    id webView = self.runtimeWebView;
+    SEL viewScaleSelector = NSSelectorFromString(@"_setViewScale:");
+    SEL pageZoomSelector = NSSelectorFromString(@"setPageZoom:");
+    BOOL hasViewScale = [webView respondsToSelector:viewScaleSelector];
+    BOOL hasPageZoom = [webView respondsToSelector:pageZoomSelector];
+    // Only one method at a time, the others back at 1, so they never multiply.
+    if (hasViewScale) {
+        ((void (*)(id, SEL, CGFloat))objc_msgSend)(webView, viewScaleSelector, method == BrowserZoomMethodViewScale ? zoom : 1.0);
+    }
+    if (hasPageZoom) {
+        ((void (*)(id, SEL, double))objc_msgSend)(webView, pageZoomSelector, method == BrowserZoomMethodPageZoom ? zoom : 1.0);
+    }
+    if (method == BrowserZoomMethodCSS || [self.appliedZoomMethod isEqualToString:BrowserZoomMethodName(BrowserZoomMethodCSS)]) {
+        NSString *value = (method == BrowserZoomMethodCSS && zoom != 1.0) ? [NSString stringWithFormat:@"%0.4f", zoom] : @"";
+        [self evaluateJavaScript:[NSString stringWithFormat:@"document.documentElement.style.zoom='%@';", value] completion:nil];
+    }
+    if ((method == BrowserZoomMethodViewScale && !hasViewScale) || (method == BrowserZoomMethodPageZoom && !hasPageZoom)) {
+        BrowserDiagWarn(BrowserDiagCategoryUI, @"page zoom", nil,
+                        [NSString stringWithFormat:@"%@ not available on this WebKit", BrowserZoomMethodName(method)]);
+    }
+    self.appliedZoom = zoom;
+    self.appliedZoomMethod = BrowserZoomMethodName(method);
+}
+
 - (void)applyPageScalingIfNeeded {
     if (self.runtimeWebView == nil) {
         return;
@@ -1810,27 +1906,150 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
         return;
     }
 
-    // The viewer's page zoom; "Scale Pages to Fit" (shrink wide pages) replaces it while it is on.
-    CGFloat zoomValue = [BrowserWebView pageZoomPercent] / 100.0;
     if (self.scalesPageToFit) {
-        zoomValue = 1.0;
+        // "Scale Pages to Fit" shrinks pages wider than the screen (CSS-zoom style, never above 100 %).
+        CGFloat zoomValue = 1.0;
         CGFloat contentWidth = scrollView.contentSize.width;
         CGFloat boundsWidth = CGRectGetWidth(scrollView.bounds);
         if (contentWidth > 1.0 && boundsWidth > 1.0) {
             zoomValue = MIN(1.0, MAX(0.25, boundsWidth / contentWidth));
         }
-    }
-
-    SEL pageZoomSelector = NSSelectorFromString(@"setPageZoom:");
-    if ([self.runtimeWebView respondsToSelector:pageZoomSelector]) {
-        ((void (*)(id, SEL, double))objc_msgSend)(self.runtimeWebView, pageZoomSelector, zoomValue);
+        [self setZoom:zoomValue method:BrowserZoomMethodPageZoom];
         return;
     }
 
-    NSString *script = zoomValue == 1.0
-        ? @"document.documentElement.style.zoom=''; document.body.style.zoom='';"
-        : [NSString stringWithFormat:@"document.documentElement.style.zoom='%0.4f'; document.body.style.zoom='%0.4f';", zoomValue, zoomValue];
-    [self stringByEvaluatingJavaScriptFromString:script];
+    CGFloat target = [self targetZoom];
+    if (fabs(target - self.appliedZoom) < 0.005 && [self.appliedZoomMethod isEqualToString:BrowserZoomMethodName(sBrowserZoomMethod)]) {
+        return;
+    }
+    [self setZoom:target method:sBrowserZoomMethod];
+    [self verifyZoom:target method:sBrowserZoomMethod generation:self.zoomGeneration attempt:1];
+}
+
+/// Reads window.innerWidth back; a method that does not change it is dropped for the rest of the run.
+- (void)verifyZoom:(CGFloat)zoom method:(BrowserZoomMethod)method generation:(NSUInteger)generation attempt:(NSInteger)attempt {
+    __weak typeof(self) weakSelf = self;
+    NSTimeInterval delay = attempt == 1 ? 0.5 : 1.5;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil || self.runtimeWebView == nil) {
+            return;
+        }
+        CGFloat boundsWidth = CGRectGetWidth(self.scrollView.bounds);
+        [self evaluateJavaScript:@"String(document.documentElement.clientWidth || window.innerWidth)" completion:^(NSString *result, NSError *error) {
+            if (error != nil || result.length == 0 || generation != self.zoomGeneration || fabs(self.appliedZoom - zoom) > 0.005) {
+                return;
+            }
+            CGFloat layoutWidth = result.doubleValue;
+            CGFloat expected = boundsWidth / zoom;
+            BOOL worked = zoom == 1.0 || fabs(layoutWidth - expected) <= expected * 0.08;
+            NSString *detail = [NSString stringWithFormat:@"applied=%.0f%% via=%@ layoutWidth=%.0f expected=%.0f screen=%.0f %@",
+                                zoom * 100.0, BrowserZoomMethodName(method), layoutWidth, expected, boundsWidth, worked ? @"ok" : @"NO EFFECT"];
+            if (worked) {
+                BrowserDiagInfo(BrowserDiagCategoryUI, @"page zoom", nil, detail);
+                return;
+            }
+            if (attempt == 1) {
+                // The relayout may simply not be done yet; look once more before giving the method up.
+                [self verifyZoom:zoom method:method generation:generation attempt:2];
+                return;
+            }
+            BrowserDiagWarn(BrowserDiagCategoryUI, @"page zoom", nil, detail);
+            if (method == sBrowserZoomMethod && method < BrowserZoomMethodCSS) {
+                sBrowserZoomMethod = (BrowserZoomMethod)(method + 1);
+                self.appliedZoom = 0.0;
+                [self applyPageScalingIfNeeded];
+            }
+        }];
+    });
+}
+
+// "Fit Page Width": many sites lay their text out in a fixed column (Naver news ~1300 px, Naver blog ~700 px).
+// On a 1920-wide layout that column fills a third to two thirds of the TV. The column is measured from the
+// text blocks on the first screens (same-origin frames included, so the blog's inner frame counts) and the page
+// is zoomed so the column takes ~88 % of the width. Pages that already fill the width get the Page Zoom setting.
+static NSString * const kBrowserMeasureContentScript =
+    @"(function(){"
+    "var W=window.innerWidth,H=window.innerHeight,ls=[],rs=[],n=0;"
+    "function scan(doc,ox,oy,depth){"
+      "if(!doc||depth>2){return;}"
+      "var els=doc.querySelectorAll('p,h1,h2,h3,h4,li,img,video,article,table,figure,pre,blockquote,td');"
+      "for(var i=0;i<els.length&&i<800;i++){"
+        "var r=els[i].getBoundingClientRect();"
+        "var x=r.left+ox,y=r.top+oy;"
+        "if(r.width<60||r.height<8||y>H*3||y+r.height<0||r.width>W*0.98){continue;}"
+        "ls.push(x);rs.push(x+r.width);n++;"
+      "}"
+      "var frames=doc.querySelectorAll('iframe');"
+      "for(var j=0;j<frames.length;j++){"
+        "var fr=frames[j].getBoundingClientRect();"
+        "if(fr.width<W*0.3||fr.height<H*0.3){continue;}"
+        "try{scan(frames[j].contentDocument,ox+fr.left,oy+fr.top,depth+1);}catch(e){}"
+      "}"
+    "}"
+    "scan(document,0,0,0);"
+    "if(n<5){return JSON.stringify({W:W,n:n});}"
+    "ls.sort(function(a,b){return a-b;});rs.sort(function(a,b){return a-b;});"
+    "var l=ls[Math.floor(n*0.1)],r=rs[Math.min(n-1,Math.floor(n*0.9))];"
+    "return JSON.stringify({W:W,n:n,l:Math.round(l),r:Math.round(r)});"
+    "})()";
+
+- (void)measurePageForFitAfterDelay:(NSTimeInterval)delay {
+    if (![BrowserWebView fitsPageWidth] || self.scalesPageToFit || self.runtimeWebView == nil) {
+        return;
+    }
+    NSUInteger generation = self.zoomGeneration;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil || generation != self.zoomGeneration) {
+            return;
+        }
+        [self evaluateJavaScript:kBrowserMeasureContentScript completion:^(NSString *result, NSError *error) {
+            if (generation != self.zoomGeneration) {
+                return;
+            }
+            NSString *host = self.request.URL.host ?: @"?";
+            if (error != nil || result.length == 0) {
+                BrowserDiagWarn(BrowserDiagCategoryUI, @"fit page width", nil,
+                                [NSString stringWithFormat:@"%@ measure failed %@", host, error.localizedDescription ?: @"empty"]);
+                return;
+            }
+            id parsed = [NSJSONSerialization JSONObjectWithData:[result dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+            NSDictionary *m = [parsed isKindOfClass:[NSDictionary class]] ? parsed : @{};
+            CGFloat layoutWidth = [m[@"W"] doubleValue];
+            NSInteger count = [m[@"n"] integerValue];
+            if (layoutWidth < 100.0 || count < 5 || m[@"l"] == nil || m[@"r"] == nil) {
+                BrowserDiagInfo(BrowserDiagCategoryUI, @"fit page width", nil,
+                                [NSString stringWithFormat:@"%@ too few blocks (n=%ld); zoom stays %.0f%%", host, (long)count, self.appliedZoom * 100.0]);
+                return;
+            }
+            CGFloat columnWidth = MAX(1.0, [m[@"r"] doubleValue] - [m[@"l"] doubleValue]);
+            CGFloat screenWidth = CGRectGetWidth(self.scrollView.bounds);
+            CGFloat ratio = columnWidth / layoutWidth;
+            CGFloat current = self.appliedZoom > 0.0 ? self.appliedZoom : 1.0;
+            CGFloat newFit;
+            NSString *decision;
+            if (ratio >= 0.95) {
+                newFit = 0.0;  // fills the width at any size: the Page Zoom setting decides
+                decision = @"page fills the width";
+            } else {
+                newFit = MIN(2.0, 0.88 * screenWidth / columnWidth);
+                if (self.fitZoom > 0.0 && fabs(newFit - self.fitZoom) / self.fitZoom < 0.12) {
+                    newFit = self.fitZoom;  // close enough: no relayout
+                    decision = @"keep";
+                } else {
+                    decision = @"fit";
+                }
+            }
+            self.fitZoom = newFit;
+            CGFloat target = [self targetZoom];
+            BrowserDiagInfo(BrowserDiagCategoryUI, @"fit page width", nil,
+                            [NSString stringWithFormat:@"%@ column=%.0f of %.0f (%.0f%%, n=%ld) at %.0f%% -> %.0f%% (%@)",
+                             host, columnWidth, layoutWidth, ratio * 100.0, (long)count, current * 100.0, target * 100.0, decision]);
+            [self applyPageScalingIfNeeded];
+        }];
+    });
 }
 
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation {
@@ -1843,6 +2062,7 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
 - (void)webView:(id)webView didCommitNavigation:(id)navigation {
     (void)webView;
     (void)navigation;
+    self.zoomGeneration += 1;
     // A new page: forget the streams of the previous one.
     [self.mediaStreams removeAllObjects];
     if ([self.delegate respondsToSelector:@selector(webViewDidCommitNavigation:)]) {
@@ -1856,6 +2076,7 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     self.lastRequest = [self request];
     [self installYouTubeRequestCaptureHook];
     [self applyPageScalingIfNeeded];
+    [self measurePageForFitAfterDelay:0.8];
     if ([self.delegate respondsToSelector:@selector(webViewDidFinishLoad:)]) {
         [self.delegate webViewDidFinishLoad:self];
     }

@@ -19,6 +19,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// Called (after the player closed) when a short clip – usually a pre-roll advert – played to its end.
 @property (nonatomic, copy, nullable) void (^shortClipEndedHandler)(NSURL *streamURL);
 
+/// Mouse controls (left = play/pause, right = close, wheel = seek).
+- (void)togglePlayback;
+- (void)skipByInterval:(NSTimeInterval)delta;
+- (void)closePlayer;
+
 - (instancetype)initWithNibName:(nullable NSString *)nibNameOrNil bundle:(nullable NSBundle *)nibBundleOrNil NS_UNAVAILABLE;
 - (instancetype)initWithCoder:(NSCoder *)coder NS_UNAVAILABLE;
 
@@ -33,6 +38,10 @@ NS_ASSUME_NONNULL_BEGIN
                       title:(nullable NSString *)title
              requestHeaders:(nullable NSDictionary<NSString *, NSString *> *)requestHeaders
                   startTime:(NSTimeInterval)startTime NS_DESIGNATED_INITIALIZER;
+/// Mouse controls (left = play/pause, right = close, wheel = seek).
+- (void)togglePlayback;
+- (void)jumpBy:(double)seconds;
+- (void)close;
 - (instancetype)initWithNibName:(nullable NSString *)nibNameOrNil bundle:(nullable NSBundle *)nibBundleOrNil NS_UNAVAILABLE;
 - (instancetype)initWithCoder:(NSCoder *)coder NS_UNAVAILABLE;
 
