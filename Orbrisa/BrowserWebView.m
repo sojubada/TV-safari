@@ -373,23 +373,25 @@ static void BrowserConfigureMediaLoading(id configuration) {
 
 // B3: the ad and tracker blocker, compiled once in the background. A web view
 // made before it is ready goes without; the next one has it.
-static void BrowserInstallContentRuleList(id configuration) {
+static BOOL BrowserInstallContentRuleList(id configuration) {
     if (configuration == nil || !BrowserContentBlockingWanted()) {
-        return;
+        return NO;
     }
     id ruleList = [[BrowserContentBlockerController sharedController] compiledRuleList];
     if (ruleList == nil) {
-        return;
+        return NO;
     }
     SEL userContentControllerGetter = NSSelectorFromString(@"userContentController");
     if (![configuration respondsToSelector:userContentControllerGetter]) {
-        return;
+        return NO;
     }
     id userContentController = ((id (*)(id, SEL))objc_msgSend)(configuration, userContentControllerGetter);
     SEL addContentRuleListSelector = NSSelectorFromString(@"addContentRuleList:");
     if (userContentController != nil && [userContentController respondsToSelector:addContentRuleListSelector]) {
         ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addContentRuleListSelector, ruleList);
+        return YES;
     }
+    return NO;
 }
 
 // Site storage (LocalStorage, IndexedDB, MediaKeys …) normally goes to Library/WebKit/WebsiteData, which this
@@ -1014,6 +1016,7 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 @property (nonatomic, copy) NSString *appliedZoomMethod;
 /// Counts navigations so that a late measurement of an older page is dropped.
 @property (nonatomic) NSUInteger zoomGeneration;
+@property (nonatomic) BOOL contentRuleListInstalled;
 
 @end
 
@@ -1047,6 +1050,23 @@ static NSString * const kBrowserFitPageWidthKey = @"FitPageWidth";
     [NSUserDefaults.standardUserDefaults setBool:fits forKey:kBrowserFitPageWidthKey];
     BrowserDiagInfo(BrowserDiagCategoryUI, @"fit page width", nil, fits ? @"on" : @"off");
     [NSNotificationCenter.defaultCenter postNotificationName:kBrowserPageZoomDidChangeNotification object:nil];
+}
+
+/// The rule list was not ready when this web view was made: it is added to the live configuration now
+/// and blocks from the next page load on.
+- (void)handleContentRuleListAvailable:(NSNotification *)notification {
+    (void)notification;
+    if (self.contentRuleListInstalled || self.runtimeWebView == nil) {
+        return;
+    }
+    SEL configurationSelector = NSSelectorFromString(@"configuration");
+    if (![self.runtimeWebView respondsToSelector:configurationSelector]) {
+        return;
+    }
+    id configuration = ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, configurationSelector);
+    self.contentRuleListInstalled = BrowserInstallContentRuleList(configuration);
+    BrowserDiagInfo(BrowserDiagCategoryStorage, @"adblock", nil,
+                    self.contentRuleListInstalled ? @"rule list added to an open page" : @"rule list could not be added to an open page");
 }
 
 - (void)handlePageZoomDidChange:(NSNotification *)notification {
@@ -1108,7 +1128,13 @@ static NSString * const kBrowserFitPageWidthKey = @"FitPageWidth";
     BrowserConfigurePrivateMediaPreferences(configuration);
     BrowserConfigureMediaLoading(configuration);
     BrowserInstallOwnWebsiteDataStore(configuration);
-    BrowserInstallContentRuleList(configuration);
+    self.contentRuleListInstalled = BrowserInstallContentRuleList(configuration);
+    if (!self.contentRuleListInstalled) {
+        [NSNotificationCenter.defaultCenter addObserver:self
+                                               selector:@selector(handleContentRuleListAvailable:)
+                                                   name:BrowserContentRuleListDidBecomeAvailableNotification
+                                                 object:nil];
+    }
     BrowserInstallYouTubeCaptureUserScript(configuration);
     [self installMediaMessageHandlerInConfiguration:configuration];
 

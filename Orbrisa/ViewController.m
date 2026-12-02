@@ -31,6 +31,7 @@
 #import "BrowserDiagnosticsLog.h"
 #import "BrowserContentBlockerController.h"
 #import "ViewController.h"
+#import "AppDelegate.h"
 
 static NSString * const kBrowserGlobalSelectPressEndedNotification = @"BrowserGlobalSelectPressEndedNotification";
 
@@ -752,6 +753,9 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
 
 - (void)dealloc {
     [self.topBarScrollTimer invalidate];
+    [self.typingFlushTimer invalidate];
+    [self.typingProofTimer invalidate];
+    [self.stuckLoadTimer invalidate];
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
@@ -2628,9 +2632,9 @@ static NSString * const kBrowserMouseDragScript =
         [self endHardwareTypingSession];
         return;
     }
-    UIAlertController *alertController = (UIAlertController *)self.presentedViewController;
-    if (alertController != nil) {
-        [self.presentedViewController dismissViewControllerAnimated:YES completion:nil];
+    UIViewController *presented = self.presentedViewController;
+    if (presented != nil) {
+        [presented dismissViewControllerAnimated:YES completion:nil];
     } else if (self.webview.canGoBack) {
         [self.webview goBack];
     } else if ([self handleBackWithNoHistory]) {
@@ -2642,7 +2646,7 @@ static NSString * const kBrowserMouseDragScript =
         [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"Exit")
                                                   style:UIAlertActionStyleDestructive
                                                 handler:^(__unused UIAlertAction *action) {
-            exit(EXIT_SUCCESS);
+            [self quitApp:@"exit question"];
         }]];
         [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"Dismiss") style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
@@ -2650,16 +2654,27 @@ static NSString * const kBrowserMouseDragScript =
 }
 
 - (void)confirmAndExitApp {
-    // No question: the exit button quits at once. Cookies are saved in applicationWillTerminate.
-    BrowserDiagInfo(BrowserDiagCategoryLifecycle, @"app", nil, @"exit button");
-    [[UIApplication sharedApplication].delegate applicationWillTerminate:[UIApplication sharedApplication]];
+    // No question: the exit button quits at once.
+    [self quitApp:@"exit button"];
+}
+
+/// The one way the app quits itself. exit() skips applicationWillTerminate:, so what it would save is
+/// saved here first: open tabs and cookies. (Before: the "Exit App?" answer called exit() with nothing saved.)
+- (void)quitApp:(NSString *)reason {
+    [self.tabCoordinator persistSession];
+    id<UIApplicationDelegate> delegate = UIApplication.sharedApplication.delegate;
+    if ([delegate respondsToSelector:@selector(saveCookiesToDefaults)]) {
+        [(AppDelegate *)delegate saveCookiesToDefaults];
+    }
+    [self.x1MouseController stop];
+    BrowserDiagInfo(BrowserDiagCategoryLifecycle, @"app", nil, [NSString stringWithFormat:@"quit (%@): tabs and cookies saved", reason]);
     exit(EXIT_SUCCESS);
 }
 
 - (void)browserRemoteInputControllerHandlePlayPausePress {
-    UIAlertController *alertController = (UIAlertController *)self.presentedViewController;
-    if (alertController != nil) {
-        [self.presentedViewController dismissViewControllerAnimated:YES completion:nil];
+    UIViewController *presented = self.presentedViewController;
+    if (presented != nil) {
+        [presented dismissViewControllerAnimated:YES completion:nil];
     } else {
         [self requestURLorSearchInput];
     }

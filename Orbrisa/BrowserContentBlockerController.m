@@ -9,7 +9,7 @@ static NSString * const kBrowserContentRuleListStoreClassName = @"WKContentRuleL
 // Only the cache lookup is waited on, and barely: a hit is a disk read. The
 // compile itself is never waited on, because it is seconds of work on this
 // device and the app has a web view to put on screen.
-static const NSTimeInterval kBrowserRuleListLookupTimeout = 1.0;
+NSString * const BrowserContentRuleListDidBecomeAvailableNotification = @"BrowserContentRuleListDidBecomeAvailable";
 // Changing the rules means changing this, or the store hands back the list
 // compiled from the old ones.
 static NSString * const kBrowserRuleListIdentifier = @"BrowserAdBlockRules-v2";
@@ -178,62 +178,69 @@ static NSString * const kBrowserRuleListIdentifier = @"BrowserAdBlockRules-v2";
     // app spending every launch rebuilding it.
     SEL lookUpSelector = NSSelectorFromString(@"lookUpContentRuleListForIdentifier:completionHandler:");
     if ([store respondsToSelector:lookUpSelector]) {
-        __block BOOL lookedUp = NO;
+        // Asked without waiting (before: the main thread ran its run loop for up to 1 s at launch, which lets
+        // timers and events run in the middle of setting up the first web view). When the stored list comes
+        // back, open web views add it; nothing cached means it is compiled now.
+        self.compilationStatusString = @"Looking up stored list";
         __weak typeof(self) weakSelf = self;
         void (^lookupHandler)(id, NSError *) = ^(id ruleList, __unused NSError *error) {
-            __strong typeof(weakSelf) strongSelf = weakSelf;
-            if (strongSelf != nil && ruleList != nil) {
-                strongSelf.compiledRuleListObject = ruleList;
-                strongSelf.compilationStatusString = @"Success (cached)";
-                BrowserDiagInfo(BrowserDiagCategoryStorage, @"adblock", nil, @"rule list loaded");
-            }
-            lookedUp = YES;
-        };
-        ((void (*)(id, SEL, id, id))objc_msgSend)(store, lookUpSelector,
-                                                  kBrowserRuleListIdentifier, lookupHandler);
-
-        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:kBrowserRuleListLookupTimeout];
-        while (!lookedUp && [deadline timeIntervalSinceNow] > 0) {
-            @autoreleasepool {
-                [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-                                         beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-            }
-        }
-        if (self.compiledRuleListObject != nil) {
-            return;
-        }
-    }
-
-    // Nothing cached, so it has to be built. That is seconds of work on this
-    // device, and none of it is waited on: the first run browses without the
-    // list and every run after it starts with the list already there.
-    self.compilationStatusString = @"Compiling in background";
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSString *jsonString = [self encodedRuleListJSON];
-        if (jsonString.length == 0) {
-            self.compilationStatusString = @"Failed: JSON empty";
-            return;
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            __weak typeof(self) weakSelf = self;
-            void (^completionHandler)(id, NSError *) = ^(id ruleList, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
                 __strong typeof(weakSelf) strongSelf = weakSelf;
                 if (strongSelf == nil) {
                     return;
                 }
-                BrowserDiagInfo(BrowserDiagCategoryStorage, @"adblock", nil, error != nil ? [NSString stringWithFormat:@"compile failed: %@", error.localizedDescription]
-                                                                         : (ruleList != nil ? @"compiled, active from next launch" : @"compile returned nothing"));
-                if (error != nil) {
-                    strongSelf.compilationStatusString =
-                        [NSString stringWithFormat:@"Failed Error: %@", error.localizedDescription];
-                } else if (ruleList != nil) {
-                    strongSelf.compiledRuleListObject = ruleList;
-                    strongSelf.compilationStatusString =
-                        [NSString stringWithFormat:@"Success (%lu rules, next launch)",
-                         (unsigned long)strongSelf.ruleCount];
+                if (ruleList != nil) {
+                    [strongSelf ruleListBecameAvailable:ruleList status:@"Success (cached)" detail:@"rule list loaded from store"];
                 } else {
-                    strongSelf.compilationStatusString = @"Failed: Rule list nil";
+                    [strongSelf compileRuleListInStore:store selector:compileSelector];
                 }
+            });
+        };
+        ((void (*)(id, SEL, id, id))objc_msgSend)(store, lookUpSelector,
+                                                  kBrowserRuleListIdentifier, lookupHandler);
+        return;
+    }
+    [self compileRuleListInStore:store selector:compileSelector];
+}
+
+/// Main queue only: every state property of this controller is written on the main queue.
+- (void)ruleListBecameAvailable:(id)ruleList status:(NSString *)status detail:(NSString *)detail {
+    self.compiledRuleListObject = ruleList;
+    self.compilationStatusString = status;
+    BrowserDiagInfo(BrowserDiagCategoryStorage, @"adblock", nil, detail);
+    [NSNotificationCenter.defaultCenter postNotificationName:BrowserContentRuleListDidBecomeAvailableNotification object:self];
+}
+
+- (void)compileRuleListInStore:(id)store selector:(SEL)compileSelector {
+    // Nothing cached, so it has to be built: seconds of work on this device, none of it waited on.
+    self.compilationStatusString = @"Compiling in background";
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *jsonString = [self encodedRuleListJSON];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (jsonString.length == 0) {
+                self.compilationStatusString = @"Failed: JSON empty";
+                BrowserDiagWarn(BrowserDiagCategoryStorage, @"adblock", nil, @"rule JSON empty; nothing to compile");
+                return;
+            }
+            __weak typeof(self) weakSelf = self;
+            void (^completionHandler)(id, NSError *) = ^(id ruleList, NSError *error) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) strongSelf = weakSelf;
+                    if (strongSelf == nil) {
+                        return;
+                    }
+                    if (error != nil) {
+                        strongSelf.compilationStatusString = [NSString stringWithFormat:@"Failed Error: %@", error.localizedDescription];
+                        BrowserDiagError(BrowserDiagCategoryStorage, @"adblock", nil, error, @"compile failed");
+                    } else if (ruleList != nil) {
+                        [strongSelf ruleListBecameAvailable:ruleList
+                                                     status:[NSString stringWithFormat:@"Success (%lu rules)", (unsigned long)strongSelf.ruleCount]
+                                                     detail:@"compiled; added to open pages, active from their next load"];
+                    } else {
+                        strongSelf.compilationStatusString = @"Failed: Rule list nil";
+                        BrowserDiagWarn(BrowserDiagCategoryStorage, @"adblock", nil, @"compile returned nothing");
+                    }
+                });
             };
             ((void (*)(id, SEL, id, id, id))objc_msgSend)(store, compileSelector,
                                                           kBrowserRuleListIdentifier,

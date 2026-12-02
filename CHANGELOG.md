@@ -18,6 +18,13 @@ All notable changes to Orbrisa. The format follows [Keep a Changelog](https://ke
 - **Dark mode**: frames were inverted back like pictures, so a document frame (the Naver blog post) stayed glaring white on a dark page. Only video-player frames (youtube / player / video / vod in the address) are inverted back now.
 - **Reader on Naver**: reads inside the same-origin post frame (blog `#mainFrame`, cafe `#cafe_main`, any frame covering most of the window); takes the known bodies first (`#dic_area`, `#newsct_article`, `.se-main-container`, `#postViewArea`); text kept in divs and `<br>` with few `<p>` is walked in order and cut into paragraphs; lazy images are read from `data-lazy-src` / `data-src` / `data-original` with the laid-out or declared width.
 
+- **"Exit App?" lost the session**: answering Exit called `exit()` directly, which skips `applicationWillTerminate:`, so open tabs and cookies since the last background were not saved. Both ways out (question and exit button) now go through one `quitApp:` that saves tabs and cookies first and logs it.
+- **Search words with dots or symbols**: '.' was turned into a space ("3.14", "node.js" searched as two words) and '+', '&', '#', '=' were left unencoded ("C++" lost its pluses, "A&B" was cut at '&'). Each word is now percent-encoded on its own.
+- **History duplicates**: only the newest entry was compared, so a revisited page appeared again and again. It now moves to the top.
+- **Video question on the wrong page**: the checks after a click (0.8-25 s) kept running after a newer click or a page change. They now stop when either happens.
+- **Ad blocker**: the main thread no longer runs its loop for up to 1 s at launch waiting for the stored rule list. The list is looked up without waiting and added to already-open pages when it arrives; a freshly compiled list now works in the same session (before: "from next launch"). All its state is written on the main queue.
+- Menu/Play-Pause with any window shown closes that window without assuming it is a question window; all typing and load timers are stopped when the main screen goes away.
+
 ### Added
 - **Fit Page Width** (Display section, default on): pages that keep their text in a narrow fixed column (Naver news ~1300 px, Naver blog ~700 px) are zoomed further so the column fills ~88 % of the TV, up to 200 %. The text blocks of the first screens are measured (same-origin frames included); pages that already fill the width keep the Page Zoom setting, which is the minimum. Log: `UI fit page width <host> column= of= -> %`.
 - **Mouse section** in Settings: on/off, speed (0.1-2.0, default **0.4** = Moonlight's divisor 2.5; was 1.0), connection status.

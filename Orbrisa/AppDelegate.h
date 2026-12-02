@@ -12,6 +12,10 @@
 
 @property (strong, nonatomic) UIWindow *window;
 
+/// Writes the cookies to the preferences (also done on background and terminate). Called before the app
+/// quits itself, because exit() skips applicationWillTerminate:.
+- (void)saveCookiesToDefaults;
+
 
 @end
 

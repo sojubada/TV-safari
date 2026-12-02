@@ -19,6 +19,7 @@ static UIColor *BrowserPageActionTextColor(void) {
 
 @property (nonatomic, weak) id<BrowserPageActionCoordinatorHost> host;
 @property (nonatomic) BrowserDOMInteractionService *domInteractionService;
+@property (nonatomic) NSUInteger videoWatchGeneration;
 @property (nonatomic) BrowserNavigationService *navigationService;
 @property (nonatomic) BrowserVideoPlaybackCoordinator *videoPlaybackCoordinator;
 /// YES while a click is replayed after the "Vollbild / Auf der Seite" choice, so the choice isn't asked again.
@@ -451,11 +452,16 @@ static UIColor *BrowserPageActionTextColor(void) {
     __weak typeof(self) weakSelf = self;
     __weak BrowserWebView *weakWebView = webView;
     __block BOOL asked = NO;
+    // A newer click starts a newer watch and a page change ends it: the older checks stop, so the question
+    // never comes up on another page or twice for one click.
+    NSUInteger generation = ++self.videoWatchGeneration;
+    NSString *pageURL = webView.request.URL.absoluteString ?: @"";
     // Keeps looking a while longer, so the real video after a pre-roll advert is still asked about.
     for (NSNumber *delay in @[@0.8, @1.6, @2.6, @4.0, @6.0, @8.0, @10.0, @13.0, @16.0, @20.0, @25.0]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             BrowserWebView *webViewNow = weakWebView;
-            if (asked || webViewNow == nil || webViewNow.window == nil) {
+            if (asked || webViewNow == nil || webViewNow.window == nil || weakSelf.videoWatchGeneration != generation ||
+                ![(webViewNow.request.URL.absoluteString ?: @"") isEqualToString:pageURL]) {
                 return;
             }
             if (webViewNow.window.rootViewController.presentedViewController != nil) {

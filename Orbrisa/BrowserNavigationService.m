@@ -139,13 +139,22 @@ static NSUInteger const kMaximumHistoryCount = 100;
         return @"";
     }
     
-    NSString *searchQuery = [trimmedQuery stringByReplacingOccurrencesOfString:@" " withString:@"+"];
-    searchQuery = [searchQuery stringByReplacingOccurrencesOfString:@"." withString:@"+"];
-    while ([searchQuery containsString:@"++"]) {
-        searchQuery = [searchQuery stringByReplacingOccurrencesOfString:@"++" withString:@"+"];
+    // Each word percent-encoded on its own and joined with '+'. Before: '.' became a space ("3.14", "node.js"
+    // were searched as two words) and '+', '&', '#', '=' went through unencoded, so "C++" lost its pluses and
+    // "A&B" cut the query at '&'.
+    NSMutableCharacterSet *allowed = [NSMutableCharacterSet alphanumericCharacterSet];
+    [allowed addCharactersInString:@"-._~"];
+    NSMutableArray<NSString *> *words = [NSMutableArray array];
+    for (NSString *word in [trimmedQuery componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) {
+        if (word.length == 0) {
+            continue;
+        }
+        NSString *encoded = [word stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+        if (encoded.length > 0) {
+            [words addObject:encoded];
+        }
     }
-    
-    return [searchQuery stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+    return [words componentsJoinedByString:@"+"];
 }
 
 - (void)persistHistoryItemWithURLString:(NSString *)URLString title:(NSString *)title {
@@ -153,15 +162,16 @@ static NSUInteger const kMaximumHistoryCount = 100;
         return;
     }
     
+    // A revisited page moves to the top with its newest title instead of appearing twice.
     NSArray *historyItem = @[URLString, title ?: @""];
     NSMutableArray *historyItems = [NSMutableArray arrayWithObject:historyItem];
     NSArray *storedHistory = [[NSUserDefaults standardUserDefaults] arrayForKey:kHistoryDefaultsKey];
-    if (storedHistory.count > 0) {
-        NSArray *latestItem = storedHistory.firstObject;
-        if ([latestItem isKindOfClass:[NSArray class]] && latestItem.count > 0 && [latestItem[0] isEqualToString:URLString]) {
-            [historyItems removeObjectAtIndex:0];
+    for (id storedItem in storedHistory) {
+        if ([storedItem isKindOfClass:[NSArray class]] && [storedItem count] > 0 &&
+            [[storedItem firstObject] isKindOfClass:[NSString class]] && [[storedItem firstObject] isEqualToString:URLString]) {
+            continue;
         }
-        [historyItems addObjectsFromArray:storedHistory];
+        [historyItems addObject:storedItem];
     }
     
     while (historyItems.count > kMaximumHistoryCount) {
