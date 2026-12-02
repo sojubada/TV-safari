@@ -9,6 +9,9 @@ static NSString * const kBrowserContentRuleListStoreClassName = @"WKContentRuleL
 // Only the cache lookup is waited on, and barely: a hit is a disk read. The
 // compile itself is never waited on, because it is seconds of work on this
 // device and the app has a web view to put on screen.
+/// Elements hidden as adverts: used by the compiled rule list (css-display-none) and by the JavaScript fallback.
+/// No single quotes in it: the fallback puts it inside a '...' string.
+static NSString * const kBrowserCosmeticSelector = @".ads, .ad, .advert, .advertisement, .ad-banner, .ad-container, .adsbygoogle, #ads, #ad, #advert, #advertisement, [class~=\"ad\"], [class~=\"ads\"], [class~=\"advert\"], [class~=\"advertisement\"], [class~=\"sponsored\"], [id~=\"sponsored\"], [class*=\"banner-ad\"]";
 NSString * const BrowserContentRuleListDidBecomeAvailableNotification = @"BrowserContentRuleListDidBecomeAvailable";
 // Changing the rules means changing this, or the store hands back the list
 // compiled from the old ones.
@@ -98,7 +101,7 @@ static NSString * const kBrowserRuleListIdentifier = @"BrowserAdBlockRules-v2";
         // including /uploads/ and /downloads/.
         @{@"trigger": @{@"url-filter": @".*"},
           @"action": @{@"type": @"css-display-none",
-                       @"selector": @".ads, .ad, .advert, .advertisement, .ad-banner, .ad-container, .adsbygoogle, #ads, #ad, #advert, #advertisement, [class~=\"ad\"], [class~=\"ads\"], [class~=\"advert\"], [class~=\"advertisement\"], [class~=\"sponsored\"], [id~=\"sponsored\"], [class*=\"banner-ad\"], iframe[src*=\"doubleclick\"]"}}
+                       @"selector": [kBrowserCosmeticSelector stringByAppendingString:@", iframe[src*=\"doubleclick\"]"]}}
     ];
 }
 
@@ -270,7 +273,8 @@ static NSString * const kBrowserRuleListIdentifier = @"BrowserAdBlockRules-v2";
     if (self.compiledRuleListObject != nil) {
         return @"0";
     }
-    NSString *jsScript =
+    // The same element list as the compiled rule (one constant), so the two ways never drift apart.
+    NSString *jsScript = [NSString stringWithFormat:
         @"(function(){"
             "var count = 0;"
             "function hideElements(selector) {"
@@ -285,8 +289,7 @@ static NSString * const kBrowserRuleListIdentifier = @"BrowserAdBlockRules-v2";
                     "}"
                 "} catch (e) {}"
             "}"
-            "hideElements('.ads, .ad, .advert, .advertisement, .ad-banner, .ad-container, .adsbygoogle, #ads, #ad, #advert, #advertisement');"
-            "hideElements('[class~=\"ad\"], [class~=\"ads\"], [class~=\"advert\"], [class~=\"advertisement\"], [class~=\"sponsored\"], [id~=\"sponsored\"], [class*=\"banner-ad\"]');"
+            "hideElements('%@');"
             "try {"
                 "var frames = document.querySelectorAll('iframe');"
                 "for (var j = 0; j < frames.length; j++) {"
@@ -299,7 +302,7 @@ static NSString * const kBrowserRuleListIdentifier = @"BrowserAdBlockRules-v2";
                 "}"
             "} catch (e) {}"
             "return String(count);"
-        "})();";
+        "})();", kBrowserCosmeticSelector];
 
     NSString *result = [webView stringByEvaluatingJavaScriptFromString:jsScript] ?: @"0";
     return result;

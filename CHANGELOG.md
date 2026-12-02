@@ -23,7 +23,10 @@ All notable changes to Orbrisa. The format follows [Keep a Changelog](https://ke
 - **History duplicates**: only the newest entry was compared, so a revisited page appeared again and again. It now moves to the top.
 - **Video question on the wrong page**: the checks after a click (0.8-25 s) kept running after a newer click or a page change. They now stop when either happens.
 - **Ad blocker**: the main thread no longer runs its loop for up to 1 s at launch waiting for the stored rule list. The list is looked up without waiting and added to already-open pages when it arrives; a freshly compiled list now works in the same session (before: "from next launch"). All its state is written on the main queue.
-- Menu/Play-Pause with any window shown closes that window without assuming it is a question window; all typing and load timers are stopped when the main screen goes away.
+- **Keyboard dead after it slept or was re-paired** while a field was being typed into: the app kept listening on the old keyboard object, whose handler never fires again, and the UIKit route swallowed every key because "the Game Controller route has it". It now follows GCKeyboard connect/disconnect: on disconnect the UIKit route takes over at once, on reconnect it listens on the new keyboard. Log: `Input keyboard connected / disconnected`.
+- **Right Alt switches 한/영** (Windows-layout keyboards send their 한/영 key as Right Alt); Latin letters while in Korean stay on the left Alt/Option.
+- Menu/Play-Pause with any window shown closes that window without assuming it is a question window, and does nothing while it is already closing; all typing and load timers are stopped when the main screen goes away.
+- Ad blocker: the list of elements hidden as adverts is one constant shared by the compiled rule and the JavaScript fallback (the two copies had drifted).
 
 ### Added
 - **Fit Page Width** (Display section, default on): pages that keep their text in a narrow fixed column (Naver news ~1300 px, Naver blog ~700 px) are zoomed further so the column fills ~88 % of the TV, up to 200 %. The text blocks of the first screens are measured (same-origin frames included); pages that already fill the width keep the Page Zoom setting, which is the minimum. Log: `UI fit page width <host> column= of= -> %`.

@@ -1,4 +1,5 @@
 #import "BrowserHardwareKeyboardController.h"
+#import "BrowserDiagnosticsLog.h"
 
 #import <dlfcn.h>
 #import <objc/message.h>
@@ -55,12 +56,46 @@ static NSString *const kPunctuationShifted = @"_+{}|~:\"~<>?";
     if (self != nil) {
         _composer = [[BrowserHangulComposer alloc] init];
         _settledText = @"";
+        // A keyboard that sleeps and wakes (or is re-paired) comes back as a new GCKeyboard. Without these the
+        // old input stayed attached: its handler never fired again, and the UIKit route swallowed every key
+        // because "the Game Controller route has it", so typing was dead until the field was opened again.
+        // (Names as strings: the framework is loaded at run time.)
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(handleKeyboardDidConnect:)
+                                                   name:@"GCKeyboardDidConnectNotification" object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(handleKeyboardDidDisconnect:)
+                                                   name:@"GCKeyboardDidDisconnectNotification" object:nil];
     }
     return self;
 }
 
 - (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     [self clearKeyChangedHandler];
+}
+
+- (void)handleKeyboardDidDisconnect:(NSNotification *)notification {
+    (void)notification;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        BOOL hadInput = self.keyboardInput != nil;
+        [self clearKeyChangedHandler];  // keyboardInput = nil: the UIKit route takes keys from now on
+        BrowserDiagInfo(BrowserDiagCategoryInput, @"keyboard", nil,
+                        [NSString stringWithFormat:@"disconnected%@", hadInput ? @" during typing; UIKit route takes over" : @""]);
+    });
+}
+
+- (void)handleKeyboardDidConnect:(NSNotification *)notification {
+    (void)notification;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.capturing) {
+            BrowserDiagInfo(BrowserDiagCategoryInput, @"keyboard", nil, @"connected");
+            return;
+        }
+        id keyboardInput = [self currentKeyboardInput];
+        [self attachToKeyboardInput:keyboardInput];
+        BrowserDiagInfo(BrowserDiagCategoryInput, @"keyboard", nil,
+                        [NSString stringWithFormat:@"connected during typing; %@",
+                         self.keyboardInput != nil ? @"listening on the new keyboard" : @"UIKit route"]);
+    });
 }
 
 #pragma mark - Game Controller
@@ -166,13 +201,22 @@ static NSString *const kPunctuationShifted = @"_+{}|~:\"~<>?";
         keyboardInput = nil;
     }
 
-    [self clearKeyChangedHandler];
     [self.composer reset];
     self.settledText = text.length > 0 ? text : @"";
-    self.keyboardInput = keyboardInput;
     self.capturing = YES;
+    [self attachToKeyboardInput:keyboardInput];
+    return YES;
+}
+
+/// Listens on `keyboardInput` (nil = none: keys come through UIKit), letting go of any earlier one.
+- (void)attachToKeyboardInput:(nullable id)keyboardInput {
+    if (keyboardInput != nil && ![keyboardInput respondsToSelector:@selector(setKeyChangedHandler:)]) {
+        keyboardInput = nil;
+    }
+    [self clearKeyChangedHandler];
+    self.keyboardInput = keyboardInput;
     if (keyboardInput == nil) {
-        return YES;
+        return;
     }
 
     __weak typeof(self) weakSelf = self;
@@ -188,7 +232,6 @@ static NSString *const kPunctuationShifted = @"_+{}|~:\"~<>?";
         });
     };
     ((void (*)(id, SEL, id))objc_msgSend)(keyboardInput, @selector(setKeyChangedHandler:), handler);
-    return YES;
 }
 
 - (void)endCapture {
@@ -234,7 +277,9 @@ static NSString *const kPunctuationShifted = @"_+{}|~:\"~<>?";
 
     // Control-space is the switch most people already use for this, and the
     // 한/영 key reports as Lang1 on the keyboards that have one.
-    if (keyCode == kKeyCodeLang1 || keyCode == kKeyCodeCapsLock ||
+    // Right Alt is the 한/영 key on Windows-layout keyboards (it is what they send for it). Latin letters
+    // while in Korean stay on the left Alt/Option.
+    if (keyCode == kKeyCodeLang1 || keyCode == kKeyCodeCapsLock || keyCode == kKeyCodeRightAlt ||
         (control && keyCode == kKeyCodeSpacebar)) {
         [self setKoreanInput:!self.koreanInputActive];
         return;
@@ -365,6 +410,10 @@ static NSString *const kPunctuationShifted = @"_+{}|~:\"~<>?";
         return YES;
     }
 
+    if (keyCode == kKeyCodeRightAlt) {
+        [self setKoreanInput:!self.koreanInputActive];
+        return YES;
+    }
     // Modifier keys on their own do nothing, but they are still ours: letting
     // them through would move the pointer.
     if (keyCode >= kKeyCodeLeftControl && keyCode <= 0xE7) {

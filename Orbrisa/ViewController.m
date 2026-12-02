@@ -2634,7 +2634,10 @@ static NSString * const kBrowserMouseDragScript =
     }
     UIViewController *presented = self.presentedViewController;
     if (presented != nil) {
-        [presented dismissViewControllerAnimated:YES completion:nil];
+        // Already closing (a second Menu press during the animation): nothing more to do.
+        if (!presented.isBeingDismissed) {
+            [presented dismissViewControllerAnimated:YES completion:nil];
+        }
     } else if (self.webview.canGoBack) {
         [self.webview goBack];
     } else if ([self handleBackWithNoHistory]) {
@@ -2674,7 +2677,9 @@ static NSString * const kBrowserMouseDragScript =
 - (void)browserRemoteInputControllerHandlePlayPausePress {
     UIViewController *presented = self.presentedViewController;
     if (presented != nil) {
-        [presented dismissViewControllerAnimated:YES completion:nil];
+        if (!presented.isBeingDismissed) {
+            [presented dismissViewControllerAnimated:YES completion:nil];
+        }
     } else {
         [self requestURLorSearchInput];
     }
