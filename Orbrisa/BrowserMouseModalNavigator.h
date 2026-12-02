@@ -16,6 +16,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (instancetype)initWithCursorImage:(nullable UIImage *)image size:(CGSize)size;
 
+/// Called with YES when this pointer appears over a window and NO when it goes away, so the page pointer
+/// can step aside: one pointer on screen at a time.
+@property (nonatomic, copy, nullable) void (^activeChanged)(BOOL active);
+
 - (void)moveBy:(CGPoint)delta inController:(UIViewController *)controller;
 - (void)primaryClickInController:(UIViewController *)controller;
 - (void)secondaryClickInController:(UIViewController *)controller;

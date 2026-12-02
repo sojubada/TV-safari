@@ -108,6 +108,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)handleExternalPrimaryClick;
 /// Left button went down: a move of more than a few points while it is held drags the page instead of clicking.
 - (void)handleExternalPrimaryButtonDown;
+/// Hides the page pointer while a window on top has its own (mouse in a question window or menu).
+- (void)setPageCursorSuppressed:(BOOL)suppressed;
 /// Right click: Back / close, as the Menu button.
 - (void)handleExternalSecondaryClick;
 /// Middle click: the page menu, as a long press of Menu.

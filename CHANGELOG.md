@@ -9,6 +9,9 @@ All notable changes to Orbrisa. The format follows [Keep a Changelog](https://ke
 - **Zoom dropped back on pages that fill the width** (diag 1.4.2: `fit page width … at 140% -> 100% (page fills the width)`): such pages fell to the Page Zoom setting, which left Naver cafe and news list pages small. A page that fills the width now keeps the zoom in use (up to 140 %, never below the setting), and within one page the zoom never shrinks after a reflow.
 - The session is saved 0.5 s after the last clickpad swipe instead of after every one.
 
+- **Two pointers on screen** (arrow and hand overlapping, 1.4.2): the pointer view that lines the picture's tip up with the click point also reported the picture from `-image`, and UIImageView draws whatever that getter returns — so the outer view painted the picture at its corner while the inner view painted it shifted by the hotspot. Only the inner view draws now.
+- **Second pointer with a window open**: while the mouse worked a question window or menu, the page pointer stayed visible behind it next to the window's own pointer, and the window's pointer could stay on the page after the window closed without a mouse event (remote Menu). The page pointer now steps aside while a window has the mouse, and the window's pointer goes when the window does (checked every 0.25 s).
+
 ### Added
 - **Thicker Text** (Display, default on): a thin outline the colour of the text on every glyph, so 13-16 px regular PC fonts stay readable from 3 m. All sites and frames, no per-site rules; switching it applies to the open page at once.
 

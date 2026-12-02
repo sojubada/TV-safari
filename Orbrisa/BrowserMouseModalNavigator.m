@@ -82,6 +82,7 @@ static void BrowserCollectLabelTexts(UIView *view, NSMutableArray<NSString *> *t
 @property (nonatomic) NSUInteger focusRequests;
 @property (nonatomic) NSUInteger focusMisses;
 @property (nonatomic) BOOL loggedFirstResult;
+@property (nonatomic, strong) NSTimer *watchTimer;
 @end
 
 @implementation BrowserMouseModalNavigator
@@ -137,6 +138,20 @@ static void BrowserCollectLabelTexts(UIView *view, NSMutableArray<NSString *> *t
     if (self.cursorView.superview != window) {
         [self.cursorView removeFromSuperview];
         [window addSubview:self.cursorView];
+        if (self.activeChanged != nil) {
+            self.activeChanged(YES);
+        }
+    }
+    if (self.watchTimer == nil) {
+        // The window can close without a mouse event (remote Menu, its own button, a timeout): the pointer
+        // must go with it instead of staying on the page until the mouse moves again.
+        __weak typeof(self) weakSelf = self;
+        self.watchTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *timer) {
+            UIViewController *controller = weakSelf.lastController;
+            if (controller == nil || controller.view.window == nil || controller.isBeingDismissed) {
+                [weakSelf end];
+            }
+        }];
     }
     [window bringSubviewToFront:self.cursorView];
     self.cursorView.hidden = NO;
@@ -144,8 +159,13 @@ static void BrowserCollectLabelTexts(UIView *view, NSMutableArray<NSString *> *t
 }
 
 - (void)end {
+    [self.watchTimer invalidate];
+    self.watchTimer = nil;
     if (self.cursorView.superview != nil) {
         [self.cursorView removeFromSuperview];
+        if (self.activeChanged != nil) {
+            self.activeChanged(NO);
+        }
     }
     if (self.lastController != nil) {
         BrowserDiagInfo(BrowserDiagCategoryInput, @"mouse modal", nil,

@@ -62,6 +62,9 @@ static CGPoint BrowserCursorHotspot(UIImage *image, CGSize size) {
 /// inside is shifted so that the picture's tip lands exactly on that point, whichever picture is shown.
 @interface BrowserCursorView : UIImageView
 @property (nonatomic, strong) UIImageView *art;
+/// Hidden while the mouse works a window on top (that window draws its own pointer), without touching
+/// the hidden/alpha states the clickpad code manages.
+@property (nonatomic) BOOL suppressed;
 @end
 
 @implementation BrowserCursorView
@@ -77,14 +80,25 @@ static CGPoint BrowserCursorHotspot(UIImage *image, CGSize size) {
     return self;
 }
 
+// Only the inner view draws. 1.4.2 also returned the picture from -image, and UIImageView draws whatever its
+// -image getter returns: the outer view painted the picture at the corner while the inner one painted it
+// shifted by the hotspot, so two cursors showed (arrow and hand overlapping when they switched). The outer
+// view now never holds or reports a picture.
 - (void)setImage:(UIImage *)image {
+    [super setImage:nil];
+    self.layer.contents = nil;
     self.art.image = image;
     CGPoint hotspot = BrowserCursorHotspot(image, self.bounds.size);
     self.art.frame = CGRectOffset(self.bounds, -hotspot.x, -hotspot.y);
 }
 
-- (UIImage *)image {
+- (UIImage *)cursorImage {
     return self.art.image;
+}
+
+- (void)setSuppressed:(BOOL)suppressed {
+    _suppressed = suppressed;
+    self.art.hidden = suppressed;
 }
 
 - (void)layoutSubviews {
@@ -1399,6 +1413,10 @@ static const CGFloat kBrowserMouseWheelStep = 120.0;
         strongSelf.hoverCheckInFlight = NO;
         strongSelf.cursorView.image = overLink ? BrowserPointerCursor() : BrowserDefaultCursor();
     }];
+}
+
+- (void)setPageCursorSuppressed:(BOOL)suppressed {
+    ((BrowserCursorView *)self.cursorView).suppressed = suppressed;
 }
 
 - (void)handleExternalPrimaryButtonDown {

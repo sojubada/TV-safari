@@ -686,8 +686,12 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
     self.x1MouseController = [BrowserX1MouseController new];
     self.x1MouseController.delegate = self;
     [self.x1MouseController start];
-    self.mouseModalNavigator = [[BrowserMouseModalNavigator alloc] initWithCursorImage:self.remoteInputController.cursorView.image
+    self.mouseModalNavigator = [[BrowserMouseModalNavigator alloc] initWithCursorImage:[UIImage imageNamed:@"Cursor"]
                                                                                  size:self.remoteInputController.cursorView.bounds.size];
+    __weak typeof(self) weakSelfForMouse = self;
+    self.mouseModalNavigator.activeChanged = ^(BOOL active) {
+        [weakSelfForMouse.remoteInputController setPageCursorSuppressed:active];
+    };
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(handleX1MouseSettingsDidChange:)
                                                  name:BrowserX1MouseSettingsDidChangeNotification
