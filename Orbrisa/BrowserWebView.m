@@ -639,6 +639,8 @@ NSString * const BrowserForceDarkPagesDidChangeNotification = @"BrowserForceDark
 static NSString * const kBrowserForceDarkPagesDefaultsKey = @"BrowserForceDarkPages";
 
 // Turns light pages dark by inverting them (pictures and videos are inverted back).
+// Frames are inverted back only when they hold a video player: a document frame (the Naver blog post lives in
+// one) is part of the page and must stay inverted with it, or it is the one glaring white box on a dark page.
 // Pages that are already dark are left alone.
 static NSString *BrowserForceDarkScriptFunction(void) {
     static NSString *script = nil;
@@ -651,7 +653,7 @@ static NSString *BrowserForceDarkScriptFunction(void) {
         @"function drop(id){ var st = document.getElementById(id); if (st) { st.remove(); } }\n"
         @"function lum(e){ if (!e) { return null; } var c = getComputedStyle(e).backgroundColor; var m = c && c.match(/[\\d.]+/g); if (!m || m.length < 3) { return null; } if (m.length > 3 && parseFloat(m[3]) < 0.05) { return null; } return (0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]) / 255; }\n"
         @"if (!on) { drop(ID); drop(BG); return; }\n"
-        @"style(ID, 'html{filter:invert(0.9) hue-rotate(180deg) !important;}img,video,picture,canvas,iframe,embed,object,svg image,[style*=\"background-image\"]{filter:invert(1) hue-rotate(180deg) !important;}');\n"
+        @"style(ID, 'html{filter:invert(0.9) hue-rotate(180deg) !important;}img,video,picture,canvas,embed,object,svg image,[style*=\"background-image\"],iframe[src*=\"youtube\"],iframe[src*=\"player\"],iframe[src*=\"video\"],iframe[src*=\"vod\"]{filter:invert(1) hue-rotate(180deg) !important;}');\n"
         @"style(BG, 'html{background-color:#fff !important;}');\n"
         @"function check(){\n"
         @"  drop(BG);\n"
@@ -1853,6 +1855,12 @@ typedef NS_ENUM(NSInteger, BrowserZoomMethod) {
     BrowserZoomMethodCSS = 2,
 };
 static BrowserZoomMethod sBrowserZoomMethod = BrowserZoomMethodViewScale;
+/// A method that has worked once is kept; one that fails is dropped only after it failed on two different
+/// pages without a fixed viewport (a <meta name=viewport content="width=1190"> page keeps its width at any
+/// zoom and would otherwise look like a failure).
+static BOOL sBrowserZoomMethodConfirmed = NO;
+static NSInteger sBrowserZoomMethodFailures = 0;
+static NSString *sBrowserZoomLastFailedHost = nil;
 
 static NSString *BrowserZoomMethodName(BrowserZoomMethod method) {
     switch (method) {
@@ -1894,6 +1902,18 @@ static NSString *BrowserZoomMethodName(BrowserZoomMethod method) {
     }
     self.appliedZoom = zoom;
     self.appliedZoomMethod = BrowserZoomMethodName(method);
+    if (method == BrowserZoomMethodViewScale && hasViewScale && zoom > 0.0) {
+        // Expected width right away, so the pointer maps correctly before the check below answers.
+        self.cachedLayoutWidth = CGRectGetWidth(self.scrollView.bounds) / zoom;
+    }
+}
+
+- (void)refreshCachedLayoutWidth {
+    [self evaluateJavaScript:@"String(window.innerWidth)" completion:^(NSString *result, NSError *error) {
+        if (error == nil && result.doubleValue > 0.0) {
+            self.cachedLayoutWidth = result.doubleValue;
+        }
+    }];
 }
 
 - (void)applyPageScalingIfNeeded {
@@ -1936,17 +1956,37 @@ static NSString *BrowserZoomMethodName(BrowserZoomMethod method) {
             return;
         }
         CGFloat boundsWidth = CGRectGetWidth(self.scrollView.bounds);
-        [self evaluateJavaScript:@"String(document.documentElement.clientWidth || window.innerWidth)" completion:^(NSString *result, NSError *error) {
+        NSString *script = @"JSON.stringify({w:window.innerWidth,"
+                            "vp:((document.querySelector('meta[name=viewport]')||{}).content||'')})";
+        [self evaluateJavaScript:script completion:^(NSString *result, NSError *error) {
             if (error != nil || result.length == 0 || generation != self.zoomGeneration || fabs(self.appliedZoom - zoom) > 0.005) {
                 return;
             }
-            CGFloat layoutWidth = result.doubleValue;
+            id parsed = [NSJSONSerialization JSONObjectWithData:[result dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+            NSDictionary *answer = [parsed isKindOfClass:[NSDictionary class]] ? parsed : @{};
+            CGFloat layoutWidth = [answer[@"w"] doubleValue];
+            if (layoutWidth <= 0.0) {
+                return;
+            }
+            self.cachedLayoutWidth = layoutWidth;
+            NSString *viewport = [answer[@"vp"] isKindOfClass:[NSString class]] ? [answer[@"vp"] lowercaseString] : @"";
+            NSRange widthRange = [viewport rangeOfString:@"width="];
+            BOOL fixedViewport = widthRange.location != NSNotFound &&
+                ![[viewport substringFromIndex:widthRange.location] hasPrefix:@"width=device-width"];
             CGFloat expected = boundsWidth / zoom;
             BOOL worked = zoom == 1.0 || fabs(layoutWidth - expected) <= expected * 0.08;
             NSString *detail = [NSString stringWithFormat:@"applied=%.0f%% via=%@ layoutWidth=%.0f expected=%.0f screen=%.0f %@",
                                 zoom * 100.0, BrowserZoomMethodName(method), layoutWidth, expected, boundsWidth, worked ? @"ok" : @"NO EFFECT"];
             if (worked) {
+                if (method == sBrowserZoomMethod) {
+                    sBrowserZoomMethodConfirmed = YES;
+                }
                 BrowserDiagInfo(BrowserDiagCategoryUI, @"page zoom", nil, detail);
+                return;
+            }
+            if (fixedViewport) {
+                BrowserDiagInfo(BrowserDiagCategoryUI, @"page zoom", nil,
+                                [detail stringByAppendingFormat:@" (page fixes its width: viewport \"%@\"; not counted)", viewport]);
                 return;
             }
             if (attempt == 1) {
@@ -1955,7 +1995,19 @@ static NSString *BrowserZoomMethodName(BrowserZoomMethod method) {
                 return;
             }
             BrowserDiagWarn(BrowserDiagCategoryUI, @"page zoom", nil, detail);
-            if (method == sBrowserZoomMethod && method < BrowserZoomMethodCSS) {
+            NSString *host = self.request.URL.host ?: @"?";
+            if (method != sBrowserZoomMethod || sBrowserZoomMethodConfirmed || [host isEqualToString:sBrowserZoomLastFailedHost]) {
+                return;
+            }
+            sBrowserZoomLastFailedHost = host;
+            sBrowserZoomMethodFailures += 1;
+            if (sBrowserZoomMethodFailures < 2) {
+                BrowserDiagInfo(BrowserDiagCategoryUI, @"page zoom", nil, @"first miss for this method; changing only after a second page also misses");
+                return;
+            }
+            sBrowserZoomMethodFailures = 0;
+            sBrowserZoomLastFailedHost = nil;
+            if (method < BrowserZoomMethodCSS) {
                 sBrowserZoomMethod = (BrowserZoomMethod)(method + 1);
                 self.appliedZoom = 0.0;
                 [self applyPageScalingIfNeeded];
@@ -1995,6 +2047,10 @@ static NSString * const kBrowserMeasureContentScript =
     "})()";
 
 - (void)measurePageForFitAfterDelay:(NSTimeInterval)delay {
+    [self measurePageForFitAfterDelay:delay retriesLeft:2];
+}
+
+- (void)measurePageForFitAfterDelay:(NSTimeInterval)delay retriesLeft:(NSInteger)retriesLeft {
     if (![BrowserWebView fitsPageWidth] || self.scalesPageToFit || self.runtimeWebView == nil) {
         return;
     }
@@ -2019,9 +2075,18 @@ static NSString * const kBrowserMeasureContentScript =
             NSDictionary *m = [parsed isKindOfClass:[NSDictionary class]] ? parsed : @{};
             CGFloat layoutWidth = [m[@"W"] doubleValue];
             NSInteger count = [m[@"n"] integerValue];
+            if (layoutWidth > 0.0) {
+                self.cachedLayoutWidth = layoutWidth;
+            }
             if (layoutWidth < 100.0 || count < 5 || m[@"l"] == nil || m[@"r"] == nil) {
+                // Pages that fill in after load (the Naver blog post sits in a frame that loads late) get
+                // two more looks, 1.5 s apart.
                 BrowserDiagInfo(BrowserDiagCategoryUI, @"fit page width", nil,
-                                [NSString stringWithFormat:@"%@ too few blocks (n=%ld); zoom stays %.0f%%", host, (long)count, self.appliedZoom * 100.0]);
+                                [NSString stringWithFormat:@"%@ too few blocks (n=%ld); %@", host, (long)count,
+                                 retriesLeft > 0 ? @"measuring again in 1.5 s" : [NSString stringWithFormat:@"zoom stays %.0f%%", self.appliedZoom * 100.0]]);
+                if (retriesLeft > 0) {
+                    [self measurePageForFitAfterDelay:1.5 retriesLeft:retriesLeft - 1];
+                }
                 return;
             }
             CGFloat columnWidth = MAX(1.0, [m[@"r"] doubleValue] - [m[@"l"] doubleValue]);
@@ -2063,6 +2128,7 @@ static NSString * const kBrowserMeasureContentScript =
     (void)webView;
     (void)navigation;
     self.zoomGeneration += 1;
+    [self refreshCachedLayoutWidth];
     // A new page: forget the streams of the previous one.
     [self.mediaStreams removeAllObjects];
     if ([self.delegate respondsToSelector:@selector(webViewDidCommitNavigation:)]) {
@@ -2076,6 +2142,7 @@ static NSString * const kBrowserMeasureContentScript =
     self.lastRequest = [self request];
     [self installYouTubeRequestCaptureHook];
     [self applyPageScalingIfNeeded];
+    [self refreshCachedLayoutWidth];
     [self measurePageForFitAfterDelay:0.8];
     if ([self.delegate respondsToSelector:@selector(webViewDidFinishLoad:)]) {
         [self.delegate webViewDidFinishLoad:self];

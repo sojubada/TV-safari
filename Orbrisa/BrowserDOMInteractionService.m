@@ -19,12 +19,20 @@ static NSString * const kEditableElementSelector = @"input, textarea, select, [c
         return point;
     }
 
-    NSInteger displayWidth = [[webView stringByEvaluatingJavaScriptFromString:@"window.innerWidth"] integerValue];
-    if (displayWidth <= 0) {
+    // The cached width first: asking the page synchronously stalls the app when the page is busy or its
+    // process died, and the mouse asks many times a second.
+    CGFloat displayWidth = webView.cachedLayoutWidth;
+    if (displayWidth <= 0.0) {
+        displayWidth = [[webView stringByEvaluatingJavaScriptFromString:@"window.innerWidth"] doubleValue];
+        if (displayWidth > 0.0) {
+            webView.cachedLayoutWidth = displayWidth;
+        }
+    }
+    if (displayWidth <= 0.0) {
         return point;
     }
 
-    CGFloat scale = CGRectGetWidth([webView frame]) / (CGFloat)displayWidth;
+    CGFloat scale = CGRectGetWidth([webView frame]) / displayWidth;
     if (scale <= 0.0) {
         return point;
     }

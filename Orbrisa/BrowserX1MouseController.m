@@ -1,6 +1,7 @@
 #import "BrowserX1MouseController.h"
 #import "BrowserDiagnosticsLog.h"
 #import <CoreBluetooth/CoreBluetooth.h>
+#import <os/lock.h>
 
 // Profile as the relay firmware publishes it (rd4tvos firmware/x1bridge/main/x1_profile.h) and as
 // Moonlight / X1Kit (fizzyade/X1Kit, MIT) read it.
@@ -69,13 +70,17 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
 /// per pending delivery, so a busy main thread gets one merged move instead of a backlog of hundreds
 /// (diag 1.4.1: 14 s and 34 s stalls, then a burst of queued clicks).
 @property (nonatomic, strong) dispatch_queue_t bluetoothQueue;
-@property (nonatomic) NSInteger pendingDX;
-@property (nonatomic) NSInteger pendingDY;
+// Pending movement in screen points (speed and acceleration applied), guarded by pendingLock; a lock
+// instead of dispatch_sync, so neither queue ever waits for the other's work.
+@property (nonatomic) CGFloat pendingDX;
+@property (nonatomic) CGFloat pendingDY;
 @property (nonatomic) BOOL moveDeliveryScheduled;
 @property (nonatomic) NSUInteger mergedMoves;
 @end
 
-@implementation BrowserX1MouseController
+@implementation BrowserX1MouseController {
+    os_unfair_lock _pendingLock;
+}
 
 + (BOOL)isEnabledInSettings {
     id value = [NSUserDefaults.standardUserDefaults objectForKey:kX1EnabledKey];
@@ -120,6 +125,7 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
         _reportKinds = [NSMapTable strongToStrongObjectsMapTable];
         _trace = @"-";
         _bluetoothQueue = dispatch_queue_create("browser.x1mouse.bluetooth", DISPATCH_QUEUE_SERIAL);
+        _pendingLock = OS_UNFAIR_LOCK_INIT;
     }
     return self;
 }
@@ -439,46 +445,56 @@ static NSInteger BrowserX1Signed12(NSUInteger value) {
     }
     self.travelX += labs(dx);
     self.travelY += labs(dy);
-    self.pendingDX += dx;
-    self.pendingDY += dy;
+    // Pointer acceleration, applied per report before merging: slow hand = precise (the set speed), fast
+    // hand = up to 3x further, so the TV's width is crossed without giving up aim on small links.
+    // 1679 at ~125 reports/s: 1-3 counts per report when aiming, 20-60 when sweeping.
+    CGFloat counts = hypot((CGFloat)dx, (CGFloat)dy);
+    CGFloat gain = [BrowserX1MouseController speed] * MIN(3.0, 1.0 + 0.06 * MAX(0.0, counts - 3.0));
+    BOOL schedule = NO;
+    os_unfair_lock_lock(&_pendingLock);
+    self.pendingDX += dx * gain;
+    self.pendingDY += dy * gain;
     if (self.moveDeliveryScheduled) {
         self.mergedMoves++;
-        return;
+    } else {
+        self.moveDeliveryScheduled = YES;
+        schedule = YES;
     }
-    self.moveDeliveryScheduled = YES;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self deliverPendingMoveOnMain];
-    });
+    os_unfair_lock_unlock(&_pendingLock);
+    if (schedule) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self deliverPendingMoveOnMain];
+        });
+    }
+}
+
+- (CGPoint)takePendingMove {
+    os_unfair_lock_lock(&_pendingLock);
+    CGPoint move = CGPointMake(self.pendingDX, self.pendingDY);
+    self.pendingDX = 0.0;
+    self.pendingDY = 0.0;
+    self.moveDeliveryScheduled = NO;
+    os_unfair_lock_unlock(&_pendingLock);
+    return move;
 }
 
 /// Main queue: takes whatever movement has piled up so far, in one piece.
 - (void)deliverPendingMoveOnMain {
-    __block NSInteger dx = 0, dy = 0;
-    dispatch_sync(self.bluetoothQueue, ^{
-        dx = self.pendingDX;
-        dy = self.pendingDY;
-        self.pendingDX = 0;
-        self.pendingDY = 0;
-        self.moveDeliveryScheduled = NO;
-    });
-    if (dx == 0 && dy == 0) {
+    CGPoint move = [self takePendingMove];
+    if (move.x == 0.0 && move.y == 0.0) {
         return;
     }
-    CGFloat speed = [BrowserX1MouseController speed];
-    [self.delegate x1Mouse:self didMoveByDelta:CGPointMake(dx * speed, dy * speed)];
+    [self.delegate x1Mouse:self didMoveByDelta:move];
 }
 
 /// Bluetooth queue: a click must land where the pointer is, so pending movement goes first.
 - (void)flushPendingMove {
-    if (self.pendingDX == 0 && self.pendingDY == 0) {
+    CGPoint move = [self takePendingMove];
+    if (move.x == 0.0 && move.y == 0.0) {
         return;
     }
-    NSInteger dx = self.pendingDX, dy = self.pendingDY;
-    self.pendingDX = 0;
-    self.pendingDY = 0;
-    CGFloat speed = [BrowserX1MouseController speed];
     [self onMain:^{
-        [self.delegate x1Mouse:self didMoveByDelta:CGPointMake(dx * speed, dy * speed)];
+        [self.delegate x1Mouse:self didMoveByDelta:move];
     }];
 }
 

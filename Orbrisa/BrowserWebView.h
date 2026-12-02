@@ -50,6 +50,10 @@ FOUNDATION_EXPORT NSString * const BrowserForceDarkPagesDidChangeNotification;
 /// "Fit Page Width" (default on): a page whose text sits in a narrow fixed column is zoomed further, up to
 /// 200 %, so the column fills ~88 % of the screen. The Page Zoom setting is the minimum. NSUserDefaults "FitPageWidth".
 @property (class, nonatomic) BOOL fitsPageWidth;
+/// The page's layout width in CSS pixels (window.innerWidth), kept up to date without asking the page
+/// synchronously: set when a zoom is applied, corrected by every check and measurement, refreshed after each
+/// page load. 0 = not known yet. Mouse paths map pointer -> page coordinates with it and never wait.
+@property (nonatomic) CGFloat cachedLayoutWidth;
 /// Runs a script without waiting; the answer arrives on the main queue (string or nil, error).
 - (void)evaluateJavaScript:(NSString *)script completion:(nullable void (^)(NSString * _Nullable result, NSError * _Nullable error))completion;
 

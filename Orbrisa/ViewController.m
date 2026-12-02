@@ -2423,6 +2423,63 @@ typedef NS_ENUM(NSInteger, BrowserMouseTarget) {
     [self.pageActionCoordinator hoverStateAtDOMPoint:[self browserDOMPointForCursor] webView:self.webview completion:completion];
 }
 
+// Mouse drag inside the page (sliders, seek bars, maps, canvases, carousels). tvOS WebKit gets no mouse events
+// from UIKit, so the drag is played to the page as pointer + mouse events at the pointer; an <input type=range>
+// does not react to synthetic events and has its value set from the pointer position instead (input/change
+// events fired). Text selection is not offered: there is nothing to paste it into on the TV.
+static NSString * const kBrowserMouseDragScript =
+    @"window.__tvbDrag=window.__tvbDrag||(function(){"
+    "var st=null;"
+    "function at(x,y){return document.elementFromPoint(x,y);}"
+    "function rng(e){return e&&e.closest?e.closest('input[type=range]'):null;}"
+    "function setR(r,x){var c=r.getBoundingClientRect();if(c.width<=0){return;}"
+      "var f=Math.min(1,Math.max(0,(x-c.left)/c.width));var mn=parseFloat(r.min||0),mx=parseFloat(r.max||100),sp=parseFloat(r.step)||1;"
+      "r.value=Math.round((mn+f*(mx-mn))/sp)*sp;r.dispatchEvent(new Event('input',{bubbles:true}));}"
+    "function fire(t,type,x,y,b){if(!t){return;}"
+      "var o={bubbles:true,cancelable:true,composed:true,clientX:x,clientY:y,screenX:x,screenY:y,button:0,buttons:b,view:window};"
+      "try{var p=Object.assign({pointerId:1,pointerType:'mouse',isPrimary:true},o);t.dispatchEvent(new PointerEvent(type.replace('mouse','pointer'),p));}catch(e){}"
+      "t.dispatchEvent(new MouseEvent(type,o));}"
+    "return{"
+      "kind:function(x,y){var e=at(x,y);if(!e){return'page';}if(rng(e)){return'range';}"
+        "if(e.closest('[role=slider],[draggable=true],canvas,[class*=slider],[class*=progress],[class*=seek],[class*=scrub],[class*=timeline],[class*=swiper],[class*=carousel],[class*=map_],[class*=_map],[id*=map]')){return'dom';}"
+        "return'page';},"
+      "start:function(x,y){var e=at(x,y);st={t:e,r:rng(e)};if(st.r){setR(st.r,x);return;}fire(e,'mousedown',x,y,1);},"
+      "move:function(x,y){if(!st){return;}if(st.r){setR(st.r,x);return;}fire(at(x,y)||st.t,'mousemove',x,y,1);},"
+      "end:function(x,y){if(!st){return;}if(st.r){setR(st.r,x);st.r.dispatchEvent(new Event('change',{bubbles:true}));st=null;return;}"
+        "fire(at(x,y)||st.t,'mouseup',x,y,0);st=null;}"
+    "};})();";
+
+- (void)browserRemoteInputControllerMouseDragKindAtCursorPoint:(CGPoint)point completion:(void (^)(NSString *kind))completion {
+    if (self.webview.request == nil) {
+        completion(@"page");
+        return;
+    }
+    CGPoint dom = [self.domInteractionService DOMPointForCursorOrigin:point inView:self.view webView:self.webview];
+    NSString *script = [kBrowserMouseDragScript stringByAppendingFormat:@"window.__tvbDrag.kind(%.1f,%.1f)", dom.x, dom.y];
+    [self.webview evaluateJavaScript:script completion:^(NSString *result, NSError *error) {
+        NSString *kind = (error == nil && ([result isEqualToString:@"range"] || [result isEqualToString:@"dom"])) ? result : @"page";
+        if (![kind isEqualToString:@"page"]) {
+            BrowserDiagInfo(BrowserDiagCategoryInput, @"mouse drag", nil, [NSString stringWithFormat:@"pressed on a %@ target", kind]);
+        }
+        completion(kind);
+    }];
+}
+
+- (void)browserRemoteInputControllerMouseDragPhase:(NSInteger)phase atCursorPoint:(CGPoint)point {
+    if (self.webview.request == nil) {
+        return;
+    }
+    CGPoint dom = [self.domInteractionService DOMPointForCursorOrigin:point inView:self.view webView:self.webview];
+    NSString *call = phase == 0 ? @"start" : (phase == 1 ? @"move" : @"end");
+    NSString *script = [kBrowserMouseDragScript stringByAppendingFormat:@"window.__tvbDrag.%@(%.1f,%.1f);''", call, dom.x, dom.y];
+    [self.webview evaluateJavaScript:script completion:^(NSString *result, NSError *error) {
+        if (error != nil && phase != 1) {
+            BrowserDiagWarn(BrowserDiagCategoryInput, @"mouse drag", nil,
+                            [NSString stringWithFormat:@"%@ failed: %@ %ld %@", call, error.domain, (long)error.code, error.localizedDescription]);
+        }
+    }];
+}
+
 - (BOOL)browserRemoteInputControllerHandlePointerClickInTopBarAtPoint:(CGPoint)point {
     if (self.topMenuView == nil || self.topMenuView.hidden) {
         return NO;

@@ -2,6 +2,7 @@
 #import "BrowserLog.h"
 #import "BrowserDiagnosticsLog.h"
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 
 // The JavaScript scroll fallback runs synchronously (it pumps the run loop until
 // WebKit answers), so it must never be driven at display-link rate. Deltas are
@@ -12,6 +13,87 @@ static const CFTimeInterval kBrowserLinkNavigationHoldDuration = 0.8;
 // Holding up/down on the ring this long turns a page step into continuous scrolling.
 static const CFTimeInterval kBrowserDpadHoldDuration = 0.4;
 static const CFTimeInterval kBrowserCursorIdleHideDelay = 3.0;
+
+/// Where an image's tip is: the middle of its topmost opaque run of pixels (arrow ≈ (1, 0), hand ≈ (10, 3)),
+/// in the coordinates of a view of `size` showing the image. Worked out once per image.
+static CGPoint BrowserCursorHotspot(UIImage *image, CGSize size) {
+    static const void *kHotspotKey = &kHotspotKey;
+    if (image == nil || image.CGImage == NULL || image.size.width <= 0.0 || image.size.height <= 0.0) {
+        return CGPointZero;
+    }
+    NSValue *cached = objc_getAssociatedObject(image, kHotspotKey);
+    CGPoint pixelPoint = CGPointZero;
+    if (cached != nil) {
+        pixelPoint = cached.CGPointValue;
+    } else {
+        CGImageRef cgImage = image.CGImage;
+        size_t width = CGImageGetWidth(cgImage), height = CGImageGetHeight(cgImage);
+        uint8_t *pixels = calloc(width * height * 4, 1);
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        CGContextRef context = pixels ? CGBitmapContextCreate(pixels, width, height, 8, width * 4, space,
+                                                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
+        CGColorSpaceRelease(space);
+        if (context != NULL) {
+            CGContextDrawImage(context, CGRectMake(0, 0, width, height), cgImage);
+            for (size_t y = 0; y < height; y++) {
+                NSInteger first = -1, last = -1;
+                for (size_t x = 0; x < width; x++) {
+                    if (pixels[(y * width + x) * 4 + 3] > 128) {
+                        if (first < 0) { first = (NSInteger)x; }
+                        last = (NSInteger)x;
+                    }
+                }
+                if (first >= 0) {
+                    pixelPoint = CGPointMake((first + last) / 2.0, y);
+                    break;
+                }
+            }
+            CGContextRelease(context);
+        }
+        free(pixels);
+        objc_setAssociatedObject(image, kHotspotKey, [NSValue valueWithCGPoint:pixelPoint], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGFloat pixelsPerPoint = image.scale > 0.0 ? image.scale : 1.0;
+    return CGPointMake(pixelPoint.x / pixelsPerPoint * size.width / image.size.width,
+                       pixelPoint.y / pixelsPerPoint * size.height / image.size.height);
+}
+
+/// The pointer view. Its frame origin is the point that clicks, hovers and drags use (as before); the picture
+/// inside is shifted so that the picture's tip lands exactly on that point, whichever picture is shown.
+@interface BrowserCursorView : UIImageView
+@property (nonatomic, strong) UIImageView *art;
+@end
+
+@implementation BrowserCursorView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _art = [[UIImageView alloc] initWithFrame:self.bounds];
+        _art.userInteractionEnabled = NO;
+        self.clipsToBounds = NO;
+        [self addSubview:_art];
+    }
+    return self;
+}
+
+- (void)setImage:(UIImage *)image {
+    self.art.image = image;
+    CGPoint hotspot = BrowserCursorHotspot(image, self.bounds.size);
+    self.art.frame = CGRectOffset(self.bounds, -hotspot.x, -hotspot.y);
+}
+
+- (UIImage *)image {
+    return self.art.image;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGPoint hotspot = BrowserCursorHotspot(self.art.image, self.bounds.size);
+    self.art.frame = CGRectOffset(self.bounds, -hotspot.x, -hotspot.y);
+}
+
+@end
 
 static UIImage *BrowserDefaultCursor(void) {
     static UIImage *image;
@@ -66,6 +148,14 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
 @property (nonatomic) CGFloat externalDragDistance;
 @property (nonatomic) BOOL hoverCheckInFlight;
 @property (nonatomic) CFTimeInterval hoverCheckStarted;
+@property (nonatomic) CGPoint externalDragVector;     // movement since the press, summed with signs
+@property (nonatomic) CGPoint externalPressPoint;
+@property (nonatomic, copy) NSString *externalDragKind;  // page / range / dom
+@property (nonatomic) CFTimeInterval externalDragLastSent;
+// Smooth wheel: notches add to a remaining distance that a display link eases out over ~150 ms.
+@property (nonatomic) CGFloat wheelRemaining;
+@property (nonatomic, strong) CADisplayLink *wheelDisplayLink;
+@property (nonatomic) CFTimeInterval wheelLastTimestamp;
 @property (nonatomic, readwrite) UIPanGestureRecognizer *manualScrollPanRecognizer;
 @property (nonatomic, readwrite) UITapGestureRecognizer *playPauseDoubleTapRecognizer;
 @property (nonatomic, readwrite, getter=isCursorModeEnabled) BOOL cursorModeEnabled;
@@ -137,7 +227,7 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
         _lastJSScrollDidMove = YES;
         _pendingJSScrollDelta = CGPointZero;
 
-        _cursorView = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 64, 64)];
+        _cursorView = [[BrowserCursorView alloc] initWithFrame:CGRectMake(0, 0, 64, 64)];
         _cursorView.center = CGPointMake(CGRectGetMidX([UIScreen mainScreen].bounds), CGRectGetMidY([UIScreen mainScreen].bounds));
         _cursorView.image = BrowserDefaultCursor();
 
@@ -1285,6 +1375,22 @@ static const CGFloat kBrowserMouseWheelStep = 120.0;
     self.externalPrimaryHeld = YES;
     self.externalDragging = NO;
     self.externalDragDistance = 0.0;
+    self.externalDragVector = CGPointZero;
+    self.externalPressPoint = self.cursorView.frame.origin;
+    self.externalDragKind = @"page";
+    if (self.cursorView.frame.origin.y < [self topBarBottomEdge] ||
+        [self.host browserRemoteInputControllerTabOverviewVisible] ||
+        ![self.host respondsToSelector:@selector(browserRemoteInputControllerMouseDragKindAtCursorPoint:completion:)]) {
+        return;
+    }
+    // Asked now, answered long before the hand has moved 12 pt; until then a drag counts as page scroll.
+    __weak typeof(self) weakSelf = self;
+    [self.host browserRemoteInputControllerMouseDragKindAtCursorPoint:self.externalPressPoint completion:^(NSString *kind) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf != nil && strongSelf.externalPrimaryHeld && !strongSelf.externalDragging && kind.length > 0) {
+            strongSelf.externalDragKind = kind;
+        }
+    }];
 }
 
 - (void)handleExternalPointerDelta:(CGPoint)delta {
@@ -1293,11 +1399,32 @@ static const CGFloat kBrowserMouseWheelStep = 120.0;
     }
     [self noteCursorActivity];
     if (self.externalPrimaryHeld && ![self.host browserRemoteInputControllerTabOverviewVisible]) {
-        self.externalDragDistance += hypot(delta.x, delta.y);
+        // Distance from the press point, not path length: a trembling hand goes back and forth and stays a click.
+        self.externalDragVector = CGPointMake(self.externalDragVector.x + delta.x, self.externalDragVector.y + delta.y);
+        self.externalDragDistance = hypot(self.externalDragVector.x, self.externalDragVector.y);
+        BOOL domDrag = ![self.externalDragKind isEqualToString:@"page"];
         if (!self.externalDragging && self.externalDragDistance > 12.0 &&
-            self.cursorView.frame.origin.y >= [self topBarBottomEdge] && [self canPerformCustomScroll]) {
+            self.externalPressPoint.y >= [self topBarBottomEdge] && (domDrag || [self canPerformCustomScroll])) {
             self.externalDragging = YES;
-            BrowserDiagInfo(BrowserDiagCategoryInput, @"mouse drag", nil, @"start: page follows the pointer");
+            BrowserDiagInfo(BrowserDiagCategoryInput, @"mouse drag", nil,
+                            domDrag ? [NSString stringWithFormat:@"start: %@ drag handed to the page", self.externalDragKind]
+                                    : @"start: page follows the pointer");
+            if (domDrag) {
+                [self.host browserRemoteInputControllerMouseDragPhase:0 atCursorPoint:self.externalPressPoint];
+            }
+        }
+        if (self.externalDragging && domDrag) {
+            // The pointer moves normally; the page gets the moves (at most ~30 a second).
+            CGRect moved = self.cursorView.frame;
+            moved.origin.x = MIN(MAX(moved.origin.x + delta.x, 0.0), [self viewportWidth]);
+            moved.origin.y = MIN(MAX(moved.origin.y + delta.y, 0.0), [self viewportHeight]);
+            self.cursorView.frame = moved;
+            CFTimeInterval now = CACurrentMediaTime();
+            if (now - self.externalDragLastSent > 0.033) {
+                self.externalDragLastSent = now;
+                [self.host browserRemoteInputControllerMouseDragPhase:1 atCursorPoint:moved.origin];
+            }
+            return;
         }
         if (self.externalDragging) {
             // Grab and pull: the page moves with the hand, the pointer stays put.
@@ -1326,12 +1453,10 @@ static const CGFloat kBrowserMouseWheelStep = 120.0;
     if ([self revealTopBarIfCursorAtScreenTop:(delta.y < 0.0)]) {
         return;
     }
-    // No edge auto-scroll in the bar, where the pointer is meant to stop on a button.
-    if (rect.origin.y >= [self topBarBottomEdge]) {
-        [self updateEdgeAutoScrollForCursorPosition];
-    } else {
-        [self stopEdgeAutoScroll];
-    }
+    // No edge auto-scroll for the mouse: it is made for the clickpad, where lifting the finger stops it. A
+    // mouse has no lift, so a pointer left resting near the bottom kept the page running to its end; the
+    // mouse scrolls with the wheel and with drag instead.
+    [self stopEdgeAutoScroll];
     [self updateCursorImageForHover];
 }
 
@@ -1339,6 +1464,9 @@ static const CGFloat kBrowserMouseWheelStep = 120.0;
     BOOL wasDragging = self.externalDragging;
     self.externalPrimaryHeld = NO;
     self.externalDragging = NO;
+    if (wasDragging && ![self.externalDragKind isEqualToString:@"page"]) {
+        [self.host browserRemoteInputControllerMouseDragPhase:2 atCursorPoint:self.cursorView.frame.origin];
+    }
     if (wasDragging) {
         BrowserDiagInfo(BrowserDiagCategoryInput, @"mouse drag", nil,
                         [NSString stringWithFormat:@"end after %.0f pt; no click", self.externalDragDistance]);
@@ -1383,6 +1511,48 @@ static const CGFloat kBrowserMouseWheelStep = 120.0;
     if (notches == 0 || ![self canPerformCustomScroll]) {
         return;
     }
+    // Same 120 pt per notch, eased out over ~150 ms instead of one jump, so the eye can follow the line.
+    // Notches arriving while one runs add to the remaining distance (a fast spin goes further, smoothly).
+    // Scroll distance is in screen points, so it reads the same at any page zoom.
+    CGFloat distance = -notches * kBrowserMouseWheelStep;
+    if ((self.wheelRemaining > 0) != (distance > 0)) {
+        self.wheelRemaining = 0.0;  // direction changed: drop the rest
+    }
+    self.wheelRemaining += distance;
+    if (self.wheelDisplayLink == nil) {
+        self.wheelLastTimestamp = 0.0;
+        self.wheelDisplayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(handleWheelDisplayLink:)];
+        [self.wheelDisplayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    }
+}
+
+- (void)stopWheelScroll {
+    [self.wheelDisplayLink invalidate];
+    self.wheelDisplayLink = nil;
+    self.wheelRemaining = 0.0;
+}
+
+- (void)handleWheelDisplayLink:(CADisplayLink *)displayLink {
+    CFTimeInterval dt = self.wheelLastTimestamp > 0.0 ? displayLink.timestamp - self.wheelLastTimestamp : displayLink.duration;
+    self.wheelLastTimestamp = displayLink.timestamp;
+    // Exponential ease-out: ~95 % of the distance in 150 ms.
+    CGFloat fraction = 1.0 - exp(-MAX(dt, 0.001) / 0.05);
+    CGFloat step = self.wheelRemaining * fraction;
+    if (fabs(self.wheelRemaining) < 1.0 || fabs(step) < 0.5) {
+        step = self.wheelRemaining;
+    }
+    self.wheelRemaining -= step;
+    CGPoint delta = CGPointMake(0.0, step);
+    BOOL moved = [self applyManualScrollDelta:delta];
+    if (!moved) {
+        // Neither the page nor the box under the pointer moved (applyManualScrollDelta tries both): end reached.
+        [self stopWheelScroll];
+        return;
+    }
+    if (fabs(self.wheelRemaining) < 0.5) {
+        [self stopWheelScroll];
+    }
+}
     CGPoint delta = CGPointMake(0.0, -notches * kBrowserMouseWheelStep);
     if (![self applyManualScrollDelta:delta]) {
         [self.host browserRemoteInputControllerScrollActiveContainerByDelta:delta atCursorPoint:self.cursorView.frame.origin];

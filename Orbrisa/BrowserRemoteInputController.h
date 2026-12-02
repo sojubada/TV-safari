@@ -54,6 +54,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)browserRemoteInputControllerHandlePointerClickInTopBarAtPoint:(CGPoint)point;
 /// Link-under-pointer check that does not wait for the page (mouse path). Completion on the main queue.
 - (void)browserRemoteInputControllerHoverStateAtCursorPoint:(CGPoint)point completion:(void (^)(BOOL overLink))completion;
+/// Mouse drag. What is under the pointer when the left button goes down: "page" (drag scrolls the page),
+/// "range" (an <input type=range>) or "dom" (slider, seek bar, map, canvas, carousel: the page gets the drag).
+- (void)browserRemoteInputControllerMouseDragKindAtCursorPoint:(CGPoint)point completion:(void (^)(NSString *kind))completion;
+/// Sends a drag step to the page: phase 0 = press (at the press point), 1 = move, 2 = release. Never waits.
+- (void)browserRemoteInputControllerMouseDragPhase:(NSInteger)phase atCursorPoint:(CGPoint)point;
 /// YES while a Bluetooth keyboard is typing into a field.
 - (BOOL)browserRemoteInputControllerHardwareTypingActive;
 /// A key from a Bluetooth keyboard, offered to the typing session first.
