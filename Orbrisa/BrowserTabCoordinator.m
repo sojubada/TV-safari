@@ -1,4 +1,5 @@
 #import "BrowserTabCoordinator.h"
+#import "BrowserDiagnosticsLog.h"
 #import "BrowserLocalization.h"
 #import "BrowserLog.h"
 
@@ -570,25 +571,29 @@ static NSString * const kBrowserLastPageEdgeColorKey = @"BrowserLastPageEdgeColo
 - (void)prepareTabOverviewThumbnails {
     [self updateThumbnailStagingViewFrame];
 
+    // Pictures come only from pages that are already loaded. Before, opening the overview created a web view
+    // for every tab not opened since launch and loaded them all at once (up to four pages together) just for a
+    // thumbnail: a memory spike on a device that ends the app at ~2 GB. A tab without a picture shows its
+    // title, address and icon; it loads when chosen.
+    NSUInteger withoutPicture = 0;
     for (BrowserTabViewModel *tab in self.viewModel.tabs) {
         BrowserWebView *webView = self.webViewsByTabIdentifier[tab.identifier];
         if (tab == self.activeTab) {
             [self captureSnapshotForTab:tab];
             continue;
         }
-
-        if (webView == nil) {
-            webView = [self createConfiguredWebView];
-            self.webViewsByTabIdentifier[tab.identifier] = webView;
-        }
-
-        [self parkWebViewForThumbnailing:webView];
-        if (webView.request == nil) {
-            [self loadStoredContentForTab:tab webView:webView fallbackToHomePage:NO];
+        if (webView == nil || webView.request == nil) {
+            if (tab.snapshotImage == nil) {
+                withoutPicture++;
+            }
             continue;
         }
-
+        [self parkWebViewForThumbnailing:webView];
         [self captureSnapshotForTab:tab];
+    }
+    if (withoutPicture > 0) {
+        BrowserDiagInfo(BrowserDiagCategoryUI, @"tab overview", nil,
+                        [NSString stringWithFormat:@"%lu tab(s) not loaded yet: shown without a picture", (unsigned long)withoutPicture]);
     }
 }
 
@@ -856,7 +861,9 @@ static NSString * const kBrowserLastPageEdgeColorKey = @"BrowserLastPageEdgeColo
     if (!restoringScrollPosition && tab == self.activeTab) {
         [self alignPageTopBelowBarInWebView:webView];
     }
-    if (!tab.needsScrollRestore) {
+    // While a saved position is being put back (on the next main-queue turn), the picture and the saved
+    // session would catch the page still at the top; the restore takes both once it is done.
+    if (!restoringScrollPosition) {
         [self captureSnapshotForTab:tab];
         [self persistSession];
     }

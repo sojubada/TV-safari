@@ -18,6 +18,10 @@ static BOOL const kBrowserYouTubeNativeExtractionEnabled = YES;
 @property (nonatomic) BrowserYouTubeExtractor *youTubeExtractor;
 /// Set while the viewer explicitly asked for the Apple TV player (works even with the full-screen setting off).
 @property (nonatomic) BOOL forceNativePlayback;
+/// Counts playback requests. A wait loop (stream after an advert, stream after starting the page's video) or
+/// the 40 s full-screen permission of a YouTube extraction stops as soon as a newer request starts, so an
+/// older loop cannot open a player later on its own.
+@property (nonatomic) NSUInteger playbackGeneration;
 @property (nonatomic) NSTimeInterval pendingStartTime;
 @property (nonatomic, copy) NSArray<NSDictionary<NSString *, NSString *> *> *pendingAlternatives;
 @property (nonatomic, copy, nullable) NSString *extractingVideoKey;
@@ -63,8 +67,11 @@ static BOOL const kBrowserYouTubeNativeExtractionEnabled = YES;
     // The user just answered "Full Screen"; the extraction is asynchronous, so the permission is kept for a while.
     self.forceNativePlayback = YES;
     self.pendingStartTime = 0;
+    NSUInteger generation = ++self.playbackGeneration;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(40 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        self.forceNativePlayback = NO;
+        if (self.playbackGeneration == generation) {
+            self.forceNativePlayback = NO;  // a newer request manages the permission itself
+        }
     });
     [self playYouTubeVideoAtPageURL:pageURL fallbackVideoInfo:@{}];
     return YES;
@@ -171,14 +178,29 @@ static BOOL const kBrowserYouTubeNativeExtractionEnabled = YES;
     [webView markCapturedStreamAsAdvert:advertURL.absoluteString];
     NSSet<NSString *> *knownBefore = [NSSet setWithArray:[[webView playableCapturedMediaStreams] valueForKey:@"url"] ?: @[]];
     [webView skipPageAdvertsAndPlayMainVideo];
-    [self waitForRealStreamAttempt:0 knownBefore:knownBefore];
+    [self waitForRealStreamAttempt:0 knownBefore:knownBefore generation:++self.playbackGeneration
+                           webView:webView page:webView.request.URL.absoluteString ?: @""];
 }
 
-- (void)waitForRealStreamAttempt:(NSUInteger)attempt knownBefore:(NSSet<NSString *> *)knownBefore {
+/// YES while a wait loop started for `generation` on `webView` at `page` is still the one that matters.
+- (BOOL)waitStillCurrent:(NSUInteger)generation webView:(BrowserWebView *)webView page:(NSString *)page {
+    BrowserWebView *current = self.host.browserWebView;
+    BOOL current_ = self.playbackGeneration == generation && current == webView &&
+        [(current.request.URL.absoluteString ?: @"") isEqualToString:page];
+    if (!current_) {
+        BrowserDiagInfo(BrowserDiagCategoryMedia, @"stream wait", nil, @"stopped: newer request, other tab or other page");
+    }
+    return current_;
+}
+
+- (void)waitForRealStreamAttempt:(NSUInteger)attempt knownBefore:(NSSet<NSString *> *)knownBefore
+                      generation:(NSUInteger)generation webView:(BrowserWebView *)startWebView page:(NSString *)page {
     __weak typeof(self) weakSelf = self;
+    __weak BrowserWebView *weakStartWebView = startWebView;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         BrowserWebView *webView = weakSelf.host.browserWebView;
-        if (weakSelf == nil || webView == nil || webView.window == nil) {
+        if (weakSelf == nil || webView == nil || webView.window == nil ||
+            ![weakSelf waitStillCurrent:generation webView:weakStartWebView page:page]) {
             return;
         }
         if (webView.window.rootViewController.presentedViewController != nil) {
@@ -205,7 +227,8 @@ static BOOL const kBrowserYouTubeNativeExtractionEnabled = YES;
             if (attempt % 3 == 2) {
                 [webView skipPageAdvertsAndPlayMainVideo];
             }
-            [weakSelf waitForRealStreamAttempt:attempt + 1 knownBefore:knownBefore];
+            [weakSelf waitForRealStreamAttempt:attempt + 1 knownBefore:knownBefore
+                                    generation:generation webView:weakStartWebView page:page];
             return;
         }
         BrowserLog(@"[MediaCapture] no real stream after the advert; staying on the page");
@@ -523,14 +546,17 @@ static BOOL const kBrowserYouTubeNativeExtractionEnabled = YES;
       "var r = v.getBoundingClientRect(); var a = r.width * r.height; if (a > area) { area = a; best = v; } });"
       "if (best && best.paused) { try { var p = best.play(); if (p && p.catch) { p.catch(function(){}); } } catch (e) {} }"
       "return 'ok'; })()"];
-    [self waitForCapturedStreamWithVideoInfo:videoInfo ?: @{} attempt:0];
+    [self waitForCapturedStreamWithVideoInfo:videoInfo ?: @{} attempt:0 generation:++self.playbackGeneration
+                                     webView:webView page:webView.request.URL.absoluteString ?: @""];
 }
 
-- (void)waitForCapturedStreamWithVideoInfo:(NSDictionary *)videoInfo attempt:(NSUInteger)attempt {
+- (void)waitForCapturedStreamWithVideoInfo:(NSDictionary *)videoInfo attempt:(NSUInteger)attempt
+                                generation:(NSUInteger)generation webView:(BrowserWebView *)startWebView page:(NSString *)page {
     __weak typeof(self) weakSelf = self;
+    __weak BrowserWebView *weakStartWebView = startWebView;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (strongSelf == nil) {
+        if (strongSelf == nil || ![strongSelf waitStillCurrent:generation webView:weakStartWebView page:page]) {
             return;
         }
         if (strongSelf.host.browserPresentedViewController != nil) {
@@ -543,7 +569,8 @@ static BOOL const kBrowserYouTubeNativeExtractionEnabled = YES;
             return;
         }
         if (attempt < 16) {
-            [strongSelf waitForCapturedStreamWithVideoInfo:videoInfo attempt:attempt + 1];
+            [strongSelf waitForCapturedStreamWithVideoInfo:videoInfo attempt:attempt + 1
+                                                generation:generation webView:weakStartWebView page:page];
             return;
         }
         [strongSelf presentNoStreamFoundAlertForVideoInfo:videoInfo];

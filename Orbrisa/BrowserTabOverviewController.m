@@ -678,14 +678,16 @@ static BOOL BrowserTabColorIsLight(UIColor *color) {
 }
 
 - (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
-    UIPress *press = presses.anyObject;
-    if (press != nil && press.type == UIPressTypeMenu) {
-        [self.overviewController dismiss];
-        return;
-    }
-    if (press != nil && press.type == UIPressTypePlayPause) {
-        [self handleAlternateAction];
-        return;
+    // Every press in the set is looked at, not an arbitrary one of them.
+    for (UIPress *press in presses) {
+        if (press.type == UIPressTypeMenu) {
+            [self.overviewController dismiss];
+            return;
+        }
+        if (press.type == UIPressTypePlayPause) {
+            [self handleAlternateAction];
+            return;
+        }
     }
     [super pressesEnded:presses withEvent:event];
 }
@@ -749,6 +751,9 @@ static BOOL BrowserTabColorIsLight(UIColor *color) {
     if (viewController == nil) {
         [self overviewViewControllerDidDisappear:nil];
         return;
+    }
+    if (viewController.isBeingDismissed) {
+        return;  // a second Menu press during the closing animation
     }
     [viewController dismissViewControllerAnimated:YES completion:nil];
 }

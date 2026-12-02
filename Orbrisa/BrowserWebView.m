@@ -705,11 +705,11 @@ static NSString *BrowserMediaCaptureScript(void) {
         @"}\n"
         @"try { var xo = XMLHttpRequest.prototype.open; XMLHttpRequest.prototype.open = function(m, u){ report(u, 'network'); noteRequest(u); return xo.apply(this, arguments); }; } catch (e) {}\n"
         @"function noteRequest(u){ try { u = String(u || ''); if (/get_media|m3u8|master|\\/hls\\/|mediaDefinition/i.test(u) && !AD_SRC.test(u)) { dlog('Anfrage: ' + u.replace(/^https?:\\/\\//, '').slice(0, 70)); } } catch (e) {} }\n"
-        @"try { var of = window.fetch; if (of) { window.__browserOrigFetch = of; window.fetch = function(i){ try { report(typeof i === 'string' ? i : (i && i.url), 'network'); noteRequest(typeof i === 'string' ? i : (i && i.url)); } catch (e) {} return of.apply(this, arguments); }; } } catch (e) {}\n"
         @"// Players such as Naver's (JTBC and other news VOD) get their stream list as JSON once the player starts; the addresses sit in that JSON, never in a <video>. Scan such answers for .m3u8 / .mp4.\n"
         @"var JSON_URL = /rmcnmv|\\/vod\\/|playinfo|play\\/v\\d|\\/video\\/|videoinfo|media\\/play|manifest|playback/i;\n"
         @"function scanJSONText(t, u){ try { if (!t || t.length > 3000000) { return; } var re = /https?:(?:\\\\?\\/){2}[^\"'\\s<>]+?\\.(?:m3u8|mp4)(?:\\?[^\"'\\s<>]*)?/g; var m, n = 0, found = 0; while ((m = re.exec(t)) && n++ < 60) { addPageStream(m[0], true); found++; } dlog('JSON ' + String(u || '').replace(/^https?:\\/\\//, '').slice(0, 70) + ' -> ' + found + ' stream(s)'); } catch (e) {} }\n"
-        @"try { var of2 = window.fetch; if (of2) { window.fetch = function(i){ var p = of2.apply(this, arguments); try { var u = typeof i === 'string' ? i : (i && i.url); if (JSON_URL.test(String(u || '')) && p && p.then) { p.then(function(r){ try { r.clone().text().then(function(t){ scanJSONText(t, u); }); } catch (e) {} }); } } catch (e) {} return p; }; } } catch (e) {}\n"
+        @"// One fetch wrapper (it used to be two stacked): note the address, then scan player JSON answers.\n"
+        @"try { var of = window.fetch; if (of) { window.__browserOrigFetch = of; window.fetch = function(i){ var u; try { u = typeof i === 'string' ? i : (i && i.url); report(u, 'network'); noteRequest(u); } catch (e) {} var p = of.apply(this, arguments); try { if (JSON_URL.test(String(u || '')) && p && p.then) { p.then(function(r){ try { r.clone().text().then(function(t){ scanJSONText(t, u); }); } catch (e) {} }); } } catch (e) {} return p; }; } } catch (e) {}\n"
         @"try { var xs = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.send = function(){ var x = this; try { x.addEventListener('load', function(){ try { var u = x.responseURL || ''; if (JSON_URL.test(u) && (x.responseType === '' || x.responseType === 'text')) { scanJSONText(x.responseText, u); } } catch (e) {} }); } catch (e) {} return xs.apply(this, arguments); }; } catch (e) {}\n"
         @"try { var d = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src'); if (d && d.set) { Object.defineProperty(HTMLMediaElement.prototype, 'src', {get: d.get, set: function(v){ report(v, 'media'); return d.set.call(this, v); }, configurable: true}); } } catch (e) {}\n"
         @"try { var sa = Element.prototype.setAttribute; Element.prototype.setAttribute = function(n, v){ try { var t = (this.tagName || '').toLowerCase(); if ((t === 'video' || t === 'source' || t === 'audio') && String(n).toLowerCase() === 'src') { report(v, t === 'audio' ? 'network' : 'media'); } } catch (e) {} return sa.apply(this, arguments); }; } catch (e) {}\n"
@@ -743,7 +743,7 @@ static NSString *BrowserMediaCaptureScript(void) {
         @"  pageStreams.sort(function(a, b){ function q(u){ var m = /(2160|1440|1080|720|480|360|240)[pP]/.exec(u); var v = m ? +m[1] : 500; return v > 1080 ? 1080 - v / 10 : v; } return q(b) - q(a); });\n"
         @"  window.__browserPageStreams = pageStreams;\n"
         @"}\n"
-        @"document.addEventListener('DOMContentLoaded', function(){ scan(); scanPageConfig(); }); setInterval(function(){ scan(); scanPageConfig(); }, 2500);\n"
+        @"document.addEventListener('DOMContentLoaded', function(){ scan(); scanPageConfig(); }); setInterval(function(){ if (document.hidden) { return; } scan(); scanPageConfig(); }, 2500);\n"
         @"// Pre-roll adverts: skip or fast-forward them, then make sure the real video starts (and goes full screen again if wanted).\n"
         @"var AD_SRC = /adtng|trafficjunky|doubleclick|googlesyndication|imasdk|exoclick|exosrv|juicyads|adnxs|adsystem|adserver|magsrv|tsyndicate|realsrv|trafficstars|vast|preroll|pre-roll|pre_videos|evtubescms|\\/ads?\\//i;\n"
         @"var AD_BOX = '[class*=\"adroll\" i],[class*=\"preroll\" i],[class*=\"pre-roll\" i],[class*=\"vast\" i],[class*=\"ima-ad\" i],[id*=\"adroll\" i],[id*=\"preroll\" i],.vjs-ad-playing,.jw-flag-ads,.fp-ad,.ad-container,.ad-playing,.ad-showing';\n"
@@ -786,6 +786,7 @@ static NSString *BrowserMediaCaptureScript(void) {
         @"}\n"
         @"var adActive = false, resumeUntil = 0, playClicked = false;\n"
         @"function adTick(){\n"
+        @"  if (document.hidden) { return; }\n"
         @"  var now = Date.now(), adNow = false;\n"
         @"  document.querySelectorAll('video').forEach(function(v){\n"
         @"    if (v.paused || v.ended || !isAdVideo(v)) { return; }\n"
@@ -1189,21 +1190,28 @@ static NSString * const kBrowserFitPageWidthKey = @"FitPageWidth";
     id controller = [configuration respondsToSelector:getter] ? ((id (*)(id, SEL))objc_msgSend)(configuration, getter) : nil;
     SEL addSelector = NSSelectorFromString(@"addScriptMessageHandler:name:");
     if (![controller respondsToSelector:addSelector]) {
+        BrowserDiagWarn(BrowserDiagCategoryMedia, @"capture handler", nil, @"no addScriptMessageHandler: - stream capture off for this page");
         return;
     }
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        // Run-time binding: logged once, so a WebKit change that breaks stream capture shows up in the log.
         Protocol *handlerProtocol = objc_getProtocol("WKScriptMessageHandler");
-        if (handlerProtocol != NULL) {
-            class_addProtocol([BrowserMediaMessageHandler class], handlerProtocol);
-        }
+        BOOL added = handlerProtocol != NULL && class_addProtocol([BrowserMediaMessageHandler class], handlerProtocol);
+        BOOL responds = [BrowserMediaMessageHandler instancesRespondToSelector:NSSelectorFromString(@"userContentController:didReceiveScriptMessage:")];
+        BrowserDiagInfo(BrowserDiagCategoryMedia, @"capture handler", nil,
+                        [NSString stringWithFormat:@"protocol=%@ conforms=%@ receives=%@", handlerProtocol != NULL ? @"found" : @"MISSING",
+                         (added || class_conformsToProtocol([BrowserMediaMessageHandler class], handlerProtocol)) ? @"yes" : @"no", responds ? @"yes" : @"NO"]);
     });
     self.mediaMessageHandler = [BrowserMediaMessageHandler new];
     self.mediaMessageHandler.owner = self;
     @try {
         ((void (*)(id, SEL, id, id))objc_msgSend)(controller, addSelector, self.mediaMessageHandler, @"browserMedia");
         self.mediaUserContentController = controller;
-    } @catch (__unused NSException *exception) {}
+    } @catch (NSException *exception) {
+        BrowserDiagWarn(BrowserDiagCategoryMedia, @"capture handler", nil,
+                        [NSString stringWithFormat:@"addScriptMessageHandler threw %@: %@", exception.name, exception.reason ?: @""]);
+    }
 }
 
 - (void)addCapturedMediaStream:(NSDictionary *)body {
@@ -2301,7 +2309,15 @@ windowFeatures:(id)windowFeatures {
     return ((id (*)(id, SEL))objc_msgSend)(dataStore, selector);
 }
 
+// The cookie store answers asynchronously and this waits for it (up to kBrowserCookiePumpTimeout) on the main
+// thread. Playback asks for all cookies more than once per click, so an answer is reused for 3 s.
+static NSArray<NSHTTPCookie *> *sBrowserCookieCache = nil;
+static CFTimeInterval sBrowserCookieCacheTime = 0.0;
+
 + (NSArray<NSHTTPCookie *> *)allCookies {
+    if (sBrowserCookieCache != nil && CACurrentMediaTime() - sBrowserCookieCacheTime < 3.0) {
+        return sBrowserCookieCache;
+    }
     id cookieStore = [self defaultCookieStore];
     SEL selector = NSSelectorFromString(@"getAllCookies:");
     if (cookieStore == nil || ![cookieStore respondsToSelector:selector]) {
@@ -2310,11 +2326,21 @@ windowFeatures:(id)windowFeatures {
 
     __block NSArray<NSHTTPCookie *> *cookies = nil;
     __block BOOL finished = NO;
+    CFTimeInterval started = CACurrentMediaTime();
     ((void (*)(id, SEL, id))objc_msgSend)(cookieStore, selector, ^(NSArray<NSHTTPCookie *> *fetchedCookies) {
         cookies = fetchedCookies;
         finished = YES;
     });
     BrowserPumpRunLoopUntilWithTimeout(&finished, kBrowserCookiePumpTimeout);
+    CFTimeInterval waited = CACurrentMediaTime() - started;
+    if (!finished || waited > 0.5) {
+        BrowserDiagWarn(BrowserDiagCategoryStorage, @"cookies", nil,
+                        [NSString stringWithFormat:@"getAllCookies %@ after %.2f s", finished ? @"answered" : @"TIMED OUT", waited]);
+    }
+    if (finished) {
+        sBrowserCookieCache = cookies ?: @[];
+        sBrowserCookieCacheTime = CACurrentMediaTime();
+    }
     return cookies ?: @[];
 }
 

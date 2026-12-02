@@ -27,6 +27,12 @@ All notable changes to Orbrisa. The format follows [Keep a Changelog](https://ke
 - **Right Alt switches 한/영** (Windows-layout keyboards send their 한/영 key as Right Alt); Latin letters while in Korean stay on the left Alt/Option.
 - Menu/Play-Pause with any window shown closes that window without assuming it is a question window, and does nothing while it is already closing; all typing and load timers are stopped when the main screen goes away.
 - Ad blocker: the list of elements hidden as adverts is one constant shared by the compiled rule and the JavaScript fallback (the two copies had drifted).
+- **Tab overview loaded every tab at once**: opening it created a web view for each tab not opened since launch and loaded all of them just for a thumbnail (up to four pages together; the app ends at ~2 GB). Only pages already loaded give a picture now; the others show title, address and icon and load when chosen.
+- **Scroll position restore**: right after a page with a saved position finished loading, its picture and the saved session were taken while it was still at the top (the restore runs a moment later). They are now taken by the restore itself.
+- **Video stream waits** (after an advert, after starting the page's video; up to 15 s) and the 40 s full-screen permission of a YouTube extraction now stop when a newer play request starts, the tab changes or the page changes, so an old wait can no longer open a player later. Log: `Media stream wait stopped`.
+- **Cookies**: the full cookie list is reused for 3 s (playback asks for it more than once per click and each ask waits on the main thread); a slow (>0.5 s) or timed-out answer is logged.
+- Page scripts: one fetch wrapper instead of two stacked; the 2.5 s stream scan and the 0.4 s advert check skip hidden pages; the stream-capture message handler logs whether it bound (protocol, conformance, receiver) and any exception.
+- Tab overview: every press in a set is looked at (not an arbitrary one), and Menu during the closing animation does nothing. Scrolling inside frames carries on outward when one frame cannot be scrolled.
 
 ### Added
 - **Fit Page Width** (Display section, default on): pages that keep their text in a narrow fixed column (Naver news ~1300 px, Naver blog ~700 px) are zoomed further so the column fills ~88 % of the TV, up to 200 %. The text blocks of the first screens are measured (same-origin frames included); pages that already fill the width keep the Page Zoom setting, which is the minimum. Log: `UI fit page width <host> column= of= -> %`.
