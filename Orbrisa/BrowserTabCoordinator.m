@@ -773,7 +773,9 @@ static NSString * const kBrowserLastPageEdgeColorKey = @"BrowserLastPageEdgeColo
         return;
     }
 
-    [self persistSession];
+    // Saved 0.5 s after the last swipe ends, not after every one: a run of swipes writes the session once.
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(persistSession) object:nil];
+    [self performSelector:@selector(persistSession) withObject:nil afterDelay:0.5];
 }
 
 - (BOOL)isPrimaryDocumentRequest:(NSURLRequest *)request {

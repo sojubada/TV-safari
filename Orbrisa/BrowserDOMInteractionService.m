@@ -784,14 +784,7 @@ static NSString * const kBrowserHoverBody =
     return object;
 }
 
-- (BOOL)scrollActiveContainerByX:(CGFloat)dx
-                               y:(CGFloat)dy
-                         atPoint:(CGPoint)domPoint
-                         webView:(BrowserWebView *)webView {
-    if (webView == nil || (fabs(dx) < 0.01 && fabs(dy) < 0.01)) {
-        return NO;
-    }
-
+- (NSString *)scrollBodyForX:(CGFloat)dx y:(CGFloat)dy {
     NSString *body = [NSString stringWithFormat:
                       @"var dx = %.4f;"
                        "var dy = %.4f;"
@@ -883,10 +876,36 @@ static NSString * const kBrowserHoverBody =
                        "return 'false';",
                       dx, dy];
 
+    return body;
+}
+
+- (BOOL)scrollActiveContainerByX:(CGFloat)dx
+                               y:(CGFloat)dy
+                         atPoint:(CGPoint)domPoint
+                         webView:(BrowserWebView *)webView {
+    if (webView == nil || (fabs(dx) < 0.01 && fabs(dy) < 0.01)) {
+        return NO;
+    }
+    NSString *body = [self scrollBodyForX:dx y:dy];
     NSString *result = [self evaluateResolvedElementJavaScriptAtPoint:domPoint
                                                               webView:webView
                                                                  body:body];
     return [result isEqualToString:@"true"];
+}
+
+- (void)scrollActiveContainerByX:(CGFloat)dx
+                               y:(CGFloat)dy
+                         atPoint:(CGPoint)domPoint
+                         webView:(BrowserWebView *)webView
+                      completion:(void (^)(BOOL moved))completion {
+    if (webView == nil || (fabs(dx) < 0.01 && fabs(dy) < 0.01)) {
+        completion(NO);
+        return;
+    }
+    NSString *script = [self resolvedElementScriptAtPoint:domPoint body:[self scrollBodyForX:dx y:dy]];
+    [webView evaluateJavaScript:script completion:^(NSString *result, NSError *error) {
+        completion(error == nil && [result isEqualToString:@"true"]);
+    }];
 }
 
 @end

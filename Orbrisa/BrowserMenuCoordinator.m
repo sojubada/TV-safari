@@ -1851,6 +1851,12 @@ static NSUInteger const kBrowserFontSizeMax = 200;
                                  changed:^(BOOL on) { BrowserWebView.fitsPageWidth = on; }];
 }
 
+- (BrowserAdvancedMenuItem *)thickerTextMenuItem {
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Thicker Text")
+                                   value:^BOOL{ return BrowserWebView.thickerText; }
+                                 changed:^(BOOL on) { BrowserWebView.thickerText = on; }];
+}
+
 - (BrowserAdvancedMenuItem *)mouseEnabledMenuItem {
     return [self toggleMenuItemWithTitle:BrowserLocalized(@"Mouse (X1 Relay)")
                                    value:^BOOL{ return [BrowserX1MouseController isEnabledInSettings]; }
@@ -2076,6 +2082,7 @@ static NSUInteger const kBrowserFontSizeMax = 200;
             [self pageScalingMenuItem],
             [self pageZoomMenuItem],
             [self fitPageWidthMenuItem],
+            [self thickerTextMenuItem],
             [self fontSizeMenuItem],
         ]],
         [BrowserAdvancedMenuSection sectionWithTitle:BrowserLocalized(@"Mouse")

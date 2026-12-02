@@ -25,6 +25,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)javaScriptEscapedString:(NSString *)string;
 /// Scrolls the scrollable box under the point (or the window), for pages
 /// that scroll inside a container. YES when something moved.
+/// The same scroll without waiting for the page (mouse wheel and drag). Completion on the main queue.
+- (void)scrollActiveContainerByX:(CGFloat)dx
+                               y:(CGFloat)dy
+                         atPoint:(CGPoint)domPoint
+                         webView:(BrowserWebView *)webView
+                      completion:(void (^)(BOOL moved))completion;
 - (BOOL)scrollActiveContainerByX:(CGFloat)dx
                                y:(CGFloat)dy
                          atPoint:(CGPoint)domPoint

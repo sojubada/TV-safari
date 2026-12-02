@@ -2,6 +2,16 @@
 
 All notable changes to Orbrisa. The format follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [1.4.3] – 2026-12-02
+
+### Fixed
+- **Mouse scrolling stuttered and stalled on pages that scroll inside a box or frame** (Naver cafe keeps the post in a frame). When the page itself cannot move, each wheel step and drag move went to a page script that ran synchronously and waited on the main thread (up to 2 s per call). It now runs without waiting: steps arriving meanwhile add up and go together, and the answer steers the next step.
+- **Zoom dropped back on pages that fill the width** (diag 1.4.2: `fit page width … at 140% -> 100% (page fills the width)`): such pages fell to the Page Zoom setting, which left Naver cafe and news list pages small. A page that fills the width now keeps the zoom in use (up to 140 %, never below the setting), and within one page the zoom never shrinks after a reflow.
+- The session is saved 0.5 s after the last clickpad swipe instead of after every one.
+
+### Added
+- **Thicker Text** (Display, default on): a thin outline the colour of the text on every glyph, so 13-16 px regular PC fonts stay readable from 3 m. All sites and frames, no per-site rules; switching it applies to the open page at once.
+
 ## [1.4.2] – 2026-12-01
 
 ### Fixed

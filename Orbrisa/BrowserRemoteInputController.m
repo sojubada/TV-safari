@@ -475,6 +475,25 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
     }
 
     self.jsScrollInFlight = YES;
+    if ([self.host respondsToSelector:@selector(browserRemoteInputControllerScrollActiveContainerByDelta:atCursorPoint:completion:)]) {
+        // Without waiting: pages that scroll inside a box or a frame (Naver cafe keeps the post in a frame)
+        // took this path on every wheel step and drag move and waited on the page each time (up to 2 s:
+        // the stutter and the stalls). The step is sent; the answer arrives later and steers the next one.
+        // Steps that come in meanwhile add up and go together.
+        __weak typeof(self) weakSelf = self;
+        [self.host browserRemoteInputControllerScrollActiveContainerByDelta:flushedDelta
+                                                              atCursorPoint:self.cursorView.frame.origin
+                                                                 completion:^(BOOL moved) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil) {
+                return;
+            }
+            strongSelf.jsScrollInFlight = NO;
+            strongSelf.lastJSScrollTimestamp = CACurrentMediaTime();
+            strongSelf.lastJSScrollDidMove = moved;
+        }];
+        return self.lastJSScrollDidMove;
+    }
     BOOL didMove = [self.host browserRemoteInputControllerScrollActiveContainerByDelta:flushedDelta
                                                                          atCursorPoint:self.cursorView.frame.origin];
     self.jsScrollInFlight = NO;
@@ -496,6 +515,17 @@ static NSString *BrowserPressPhaseString(UIPressPhase phase) {
     }
 
     self.jsScrollInFlight = YES;
+    if ([self.host respondsToSelector:@selector(browserRemoteInputControllerScrollActiveContainerByDelta:atCursorPoint:completion:)]) {
+        __weak typeof(self) weakSelf = self;
+        [self.host browserRemoteInputControllerScrollActiveContainerByDelta:pendingDelta
+                                                              atCursorPoint:self.cursorView.frame.origin
+                                                                 completion:^(BOOL moved) {
+            weakSelf.jsScrollInFlight = NO;
+            weakSelf.lastJSScrollTimestamp = CACurrentMediaTime();
+            weakSelf.lastJSScrollDidMove = moved;
+        }];
+        return;
+    }
     self.lastJSScrollDidMove = [self.host browserRemoteInputControllerScrollActiveContainerByDelta:pendingDelta
                                                                                      atCursorPoint:self.cursorView.frame.origin];
     self.jsScrollInFlight = NO;

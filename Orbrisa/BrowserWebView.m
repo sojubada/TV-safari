@@ -988,6 +988,15 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
         }
     }
 
+    // Thicker text: at document start (0), in every frame (the Naver blog and cafe posts sit in frames).
+    if ([BrowserWebView thickerText]) {
+        id thickScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
+        thickScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(thickScript, userScriptInitializer, BrowserThickerTextScript(), 0, NO);
+        if (thickScript != nil) {
+            ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, thickScript);
+        }
+    }
+
     // Dark mode for websites, injected at document start (0) into the main frame only.
     if ([BrowserWebView websitesShouldBeDark]) {
         id darkScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
@@ -1018,6 +1027,7 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 /// Counts navigations so that a late measurement of an older page is dropped.
 @property (nonatomic) NSUInteger zoomGeneration;
 @property (nonatomic) BOOL contentRuleListInstalled;
+@property (nonatomic) NSUInteger fitGeneration;
 
 @end
 
@@ -1041,6 +1051,29 @@ static const NSUInteger kBrowserPageZoomDefault = 150;
 }
 
 static NSString * const kBrowserFitPageWidthKey = @"FitPageWidth";
+static NSString * const kBrowserThickerTextKey = @"ThickerText";
+
+/// "Thicker Text": a hair-thin outline on every glyph (-webkit-text-stroke), the same colour as the text.
+/// PC sites use 13-16 px regular Korean fonts drawn for 50 cm; from 3 m their strokes fade into the
+/// background. Works on every site and every frame, no per-site rules; pictures are not touched.
+static NSString *BrowserThickerTextScript(void) {
+    return @"(function(){try{if(document.getElementById('__browser_thicker_text')){return;}"
+            "var s=document.createElement('style');s.id='__browser_thicker_text';"
+            "s.textContent='html{-webkit-text-stroke-width:0.35px !important;}';"
+            "(document.head||document.documentElement).appendChild(s);}catch(e){}})();";
+}
+
++ (BOOL)thickerText {
+    NSNumber *value = [NSUserDefaults.standardUserDefaults objectForKey:kBrowserThickerTextKey];
+    return value == nil ? YES : value.boolValue;  // on unless turned off: thin text was the complaint
+}
+
++ (void)setThickerText:(BOOL)thicker {
+    [NSUserDefaults.standardUserDefaults setBool:thicker forKey:kBrowserThickerTextKey];
+    BrowserDiagInfo(BrowserDiagCategoryUI, @"thicker text", nil, thicker ? @"on" : @"off");
+    // Re-installs the start-of-page scripts (same path as dark mode) for the next pages ...
+    [NSNotificationCenter.defaultCenter postNotificationName:BrowserForceDarkPagesDidChangeNotification object:nil];
+}
 
 + (BOOL)fitsPageWidth {
     NSNumber *value = [NSUserDefaults.standardUserDefaults objectForKey:kBrowserFitPageWidthKey];
@@ -1471,6 +1504,14 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
 - (void)handleForceDarkPagesDidChange:(NSNotification *)notification {
     (void)notification;
     [self applyPreferredInterfaceStyle];
+    // ... and the open page follows at once (main frame and same-origin frames).
+    NSString *thicker = [BrowserWebView thickerText]
+        ? [NSString stringWithFormat:@"(function(){var f=function(d){try{var w=d.defaultView;w.eval(%@[0]);}catch(e){}};"
+           "f(document);[].forEach.call(document.querySelectorAll('iframe'),function(i){try{f(i.contentDocument);}catch(e){}});})();",
+           [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:@[BrowserThickerTextScript()] options:0 error:NULL] encoding:NSUTF8StringEncoding]]
+        : @"(function(){var f=function(d){try{var s=d.getElementById('__browser_thicker_text');if(s){s.remove();}}catch(e){}};"
+           "f(document);[].forEach.call(document.querySelectorAll('iframe'),function(i){try{f(i.contentDocument);}catch(e){}});})();";
+    [self evaluateJavaScript:thicker completion:nil];
 
     // Re-install the start-of-page scripts so the next pages follow the new setting.
     SEL configurationSelector = NSSelectorFromString(@"configuration");
@@ -2130,8 +2171,12 @@ static NSString * const kBrowserMeasureContentScript =
             CGFloat newFit;
             NSString *decision;
             if (ratio >= 0.95) {
-                newFit = 0.0;  // fills the width at any size: the Page Zoom setting decides
-                decision = @"page fills the width";
+                // Fills the width at any size, so any zoom fits it. Dropping back to the Page Zoom setting
+                // (diag 1.4.2: "at 140% -> 100% (page fills the width)" on Naver cafe and news lists) left
+                // exactly those pages small. The zoom in use is kept, up to 140 %, never below the setting.
+                CGFloat base = [BrowserWebView pageZoomPercent] / 100.0;
+                newFit = MAX(base, MIN(current, 1.4));
+                decision = @"page fills the width: zoom kept";
             } else {
                 newFit = MIN(2.0, 0.88 * screenWidth / columnWidth);
                 if (self.fitZoom > 0.0 && fabs(newFit - self.fitZoom) / self.fitZoom < 0.12) {
@@ -2141,6 +2186,13 @@ static NSString * const kBrowserMeasureContentScript =
                     decision = @"fit";
                 }
             }
+            // Within one page the zoom only grows: a page that reflows after being zoomed (and then measures
+            // as filling the width) must not shrink back while it is being read.
+            if (self.fitGeneration == generation && self.fitZoom > 0.0 && newFit < self.fitZoom) {
+                newFit = self.fitZoom;
+                decision = [decision stringByAppendingString:@"; no shrink on the same page"];
+            }
+            self.fitGeneration = generation;
             self.fitZoom = newFit;
             CGFloat target = [self targetZoom];
             BrowserDiagInfo(BrowserDiagCategoryUI, @"fit page width", nil,

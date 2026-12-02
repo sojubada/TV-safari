@@ -54,6 +54,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)browserRemoteInputControllerHandlePointerClickInTopBarAtPoint:(CGPoint)point;
 /// Link-under-pointer check that does not wait for the page (mouse path). Completion on the main queue.
 - (void)browserRemoteInputControllerHoverStateAtCursorPoint:(CGPoint)point completion:(void (^)(BOOL overLink))completion;
+/// Scrolls the box under the pointer without waiting for the page; the answer (moved or not) comes later.
+- (void)browserRemoteInputControllerScrollActiveContainerByDelta:(CGPoint)delta
+                                                    atCursorPoint:(CGPoint)point
+                                                       completion:(void (^)(BOOL moved))completion;
 /// Mouse drag. What is under the pointer when the left button goes down: "page" (drag scrolls the page),
 /// "range" (an <input type=range>) or "dom" (slider, seek bar, map, canvas, carousel: the page gets the drag).
 - (void)browserRemoteInputControllerMouseDragKindAtCursorPoint:(CGPoint)point completion:(void (^)(NSString *kind))completion;

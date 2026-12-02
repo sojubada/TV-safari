@@ -2550,6 +2550,21 @@ static NSString * const kBrowserMouseDragScript =
                                                         webView:self.webview];
 }
 
+- (void)browserRemoteInputControllerScrollActiveContainerByDelta:(CGPoint)delta
+                                                    atCursorPoint:(CGPoint)cursorPoint
+                                                       completion:(void (^)(BOOL moved))completion {
+    if (self.webview == nil) {
+        completion(NO);
+        return;
+    }
+    CGPoint domPoint = [self.domInteractionService DOMPointForCursorOrigin:cursorPoint inView:self.view webView:self.webview];
+    [self.domInteractionService scrollActiveContainerByX:delta.x
+                                                       y:delta.y
+                                                 atPoint:CGPointMake(MAX(0.0, domPoint.x), MAX(0.0, domPoint.y))
+                                                 webView:self.webview
+                                              completion:completion];
+}
+
 - (BOOL)browserRemoteInputControllerJSScrollFallbackEnabled {
     return self.preferencesStore.jsScrollFallbackEnabled;
 }
