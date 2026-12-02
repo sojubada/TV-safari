@@ -373,6 +373,8 @@ static void BrowserConfigureMediaLoading(id configuration) {
 
 // B3: the ad and tracker blocker, compiled once in the background. A web view
 // made before it is ready goes without; the next one has it.
+static NSString *BrowserThickerTextScript(void);
+
 static BOOL BrowserInstallContentRuleList(id configuration) {
     if (configuration == nil || !BrowserContentBlockingWanted()) {
         return NO;
