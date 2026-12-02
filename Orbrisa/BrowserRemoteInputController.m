@@ -1553,11 +1553,6 @@ static const CGFloat kBrowserMouseWheelStep = 120.0;
         [self stopWheelScroll];
     }
 }
-    CGPoint delta = CGPointMake(0.0, -notches * kBrowserMouseWheelStep);
-    if (![self applyManualScrollDelta:delta]) {
-        [self.host browserRemoteInputControllerScrollActiveContainerByDelta:delta atCursorPoint:self.cursorView.frame.origin];
-    }
-}
 
 - (void)handleTouchesEnded {
     [self noteCursorActivity];
