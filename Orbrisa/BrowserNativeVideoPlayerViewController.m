@@ -41,6 +41,60 @@ static NSString *BrowserNativePlayerPressPhaseString(UIPressPhase phase) {
     }
 }
 
+// Keyboard in the video players (Bluetooth keyboard; the Siri Remote keeps its own behaviour).
+// AVPlayerViewController answers arrow keys with its scrubbing bar, which waits for a Select press, so on
+// a keyboard "skip" did not happen (1.4.4 on the device). Keys are now handled here first:
+//   Left / Right, J / L   10 s back / forward        Up / Down   1 minute forward / back
+//   Space, Return, K      play / pause                0 ... 9     jump to 0 % ... 90 %
+//   Esc                   close
+// Holding an arrow repeats (after 0.4 s, every 0.25 s).
+typedef NS_ENUM(NSInteger, BrowserPlayerKeyAction) {
+    BrowserPlayerKeyActionNone = 0,
+    BrowserPlayerKeyActionSeek,        // value = seconds
+    BrowserPlayerKeyActionTogglePlay,
+    BrowserPlayerKeyActionJumpFraction, // value = 0.0 ... 0.9
+    BrowserPlayerKeyActionClose,
+};
+
+static BrowserPlayerKeyAction BrowserPlayerKeyActionForPress(UIPress *press, double *value) {
+    if (@available(tvOS 13.4, *)) {
+        UIKey *key = press.key;
+        if (key == nil) {
+            return BrowserPlayerKeyActionNone;  // Siri Remote: not ours
+        }
+        switch (key.keyCode) {
+            case UIKeyboardHIDUsageKeyboardLeftArrow:  *value = -10.0; return BrowserPlayerKeyActionSeek;
+            case UIKeyboardHIDUsageKeyboardRightArrow: *value = 10.0;  return BrowserPlayerKeyActionSeek;
+            case UIKeyboardHIDUsageKeyboardUpArrow:    *value = 60.0;  return BrowserPlayerKeyActionSeek;
+            case UIKeyboardHIDUsageKeyboardDownArrow:  *value = -60.0; return BrowserPlayerKeyActionSeek;
+            case UIKeyboardHIDUsageKeyboardJ:          *value = -10.0; return BrowserPlayerKeyActionSeek;
+            case UIKeyboardHIDUsageKeyboardL:          *value = 10.0;  return BrowserPlayerKeyActionSeek;
+            case UIKeyboardHIDUsageKeyboardSpacebar:
+            case UIKeyboardHIDUsageKeyboardReturnOrEnter:
+            case UIKeyboardHIDUsageKeypadEnter:
+            case UIKeyboardHIDUsageKeyboardK:          return BrowserPlayerKeyActionTogglePlay;
+            case UIKeyboardHIDUsageKeyboardEscape:     return BrowserPlayerKeyActionClose;
+            case UIKeyboardHIDUsageKeyboard0:          *value = 0.0; return BrowserPlayerKeyActionJumpFraction;
+            default:
+                if (key.keyCode >= UIKeyboardHIDUsageKeyboard1 && key.keyCode <= UIKeyboardHIDUsageKeyboard9) {
+                    *value = (key.keyCode - UIKeyboardHIDUsageKeyboard1 + 1) / 10.0;
+                    return BrowserPlayerKeyActionJumpFraction;
+                }
+                return BrowserPlayerKeyActionNone;
+        }
+    }
+    return BrowserPlayerKeyActionNone;
+}
+
+static NSString *BrowserPlayerTimeString(NSTimeInterval seconds) {
+    if (!isfinite(seconds) || seconds < 0) {
+        seconds = 0;
+    }
+    long total = lround(seconds);
+    return total >= 3600 ? [NSString stringWithFormat:@"%ld:%02ld:%02ld", total / 3600, (total / 60) % 60, total % 60]
+                         : [NSString stringWithFormat:@"%ld:%02ld", total / 60, total % 60];
+}
+
 @interface BrowserNativeVideoPlayerViewController ()
 
 @property (nonatomic, strong) NSURL *videoURL;
@@ -50,6 +104,12 @@ static NSString *BrowserNativePlayerPressPhaseString(UIPressPhase phase) {
 @property (nonatomic, strong) BrowserNativeVideoAssetLoader *assetLoader;
 @property (nonatomic) NSUInteger alternativeIndex;
 @property (nonatomic) BOOL showingFailure;
+// Keyboard skip: a seek still running is the base for the next press, so quick presses add up instead of
+// each starting again from the not-yet-moved current time (presses were lost).
+@property (nonatomic) BOOL seekInFlight;
+@property (nonatomic) NSTimeInterval seekTarget;
+@property (nonatomic, strong) NSTimer *keyRepeatTimer;
+@property (nonatomic, strong) UILabel *seekLabel;
 
 @end
 
@@ -287,6 +347,7 @@ static NSString *BrowserNativePlayerPressPhaseString(UIPressPhase phase) {
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    [self stopKeyRepeat];
     BrowserLog(@"%@ viewWillDisappear", kBrowserNativePlayerInputLogPrefix);
     [self logPlaybackSummary];
     [self.player pause];
@@ -363,8 +424,104 @@ static NSString *BrowserNativePlayerPressPhaseString(UIPressPhase phase) {
     }
 
     [self log:@"seek delta=%0.3f from=%0.3f to=%0.3f", delta, currentTime, targetTime];
+    [self seekToTarget:targetTime];
+}
+
+- (void)seekToTarget:(NSTimeInterval)targetTime {
+    self.seekTarget = targetTime;
+    self.seekInFlight = YES;
     CMTime seekTime = CMTimeMakeWithSeconds(targetTime, NSEC_PER_SEC);
-    [self.player seekToTime:seekTime toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+    __weak typeof(self) weakSelf = self;
+    // A small tolerance lets HLS land on a nearby keyframe quickly instead of decoding up to the exact frame.
+    CMTime tolerance = CMTimeMakeWithSeconds(0.5, NSEC_PER_SEC);
+    [self.player seekToTime:seekTime toleranceBefore:tolerance toleranceAfter:tolerance completionHandler:^(BOOL finished) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (finished && fabs(weakSelf.seekTarget - targetTime) < 0.01) {
+                weakSelf.seekInFlight = NO;
+            }
+        });
+    }];
+}
+
+- (NSTimeInterval)keyboardBaseTime {
+    if (self.seekInFlight) {
+        return self.seekTarget;
+    }
+    NSTimeInterval now = CMTimeGetSeconds(self.player.currentTime);
+    return isfinite(now) ? now : 0.0;
+}
+
+- (void)showSeekLabel:(NSString *)text {
+    if (self.seekLabel == nil) {
+        UILabel *label = [UILabel new];
+        label.font = [UIFont monospacedDigitSystemFontOfSize:44 weight:UIFontWeightSemibold];
+        label.textColor = UIColor.whiteColor;
+        label.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.6];
+        label.textAlignment = NSTextAlignmentCenter;
+        label.layer.cornerRadius = 18.0;
+        label.layer.masksToBounds = YES;
+        label.userInteractionEnabled = NO;
+        self.seekLabel = label;
+    }
+    if (self.seekLabel.superview == nil) {
+        [self.view addSubview:self.seekLabel];
+    }
+    self.seekLabel.text = text;
+    CGSize size = [self.seekLabel sizeThatFits:CGSizeMake(1600, 120)];
+    size.width += 64;
+    size.height += 28;
+    self.seekLabel.frame = CGRectMake((CGRectGetWidth(self.view.bounds) - size.width) / 2.0, 90.0, size.width, size.height);
+    self.seekLabel.alpha = 1.0;
+    [self.view bringSubviewToFront:self.seekLabel];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(hideSeekLabel) object:nil];
+    [self performSelector:@selector(hideSeekLabel) withObject:nil afterDelay:1.2];
+}
+
+- (void)hideSeekLabel {
+    [UIView animateWithDuration:0.25 animations:^{
+        self.seekLabel.alpha = 0.0;
+    }];
+}
+
+/// Runs one keyboard action. YES = the key is ours (AVPlayerViewController must not see it).
+- (BOOL)performKeyboardAction:(BrowserPlayerKeyAction)action value:(double)value {
+    NSTimeInterval duration = CMTimeGetSeconds(self.player.currentItem.duration);
+    BOOL knownDuration = isfinite(duration) && duration > 0.0;
+    switch (action) {
+        case BrowserPlayerKeyActionNone:
+            return NO;
+        case BrowserPlayerKeyActionTogglePlay:
+            [self togglePlayback];
+            [self showSeekLabel:self.player.rate > 0.0 ? @"▶" : @"❚❚"];
+            return YES;
+        case BrowserPlayerKeyActionClose:
+            [self closePlayer];
+            return YES;
+        case BrowserPlayerKeyActionSeek:
+        case BrowserPlayerKeyActionJumpFraction: {
+            if (self.player.currentItem == nil) {
+                return YES;
+            }
+            NSTimeInterval target = action == BrowserPlayerKeyActionSeek ? [self keyboardBaseTime] + value
+                                                                         : (knownDuration ? duration * value : [self keyboardBaseTime]);
+            target = knownDuration ? MIN(MAX(target, 0.0), MAX(duration - 0.5, 0.0)) : MAX(target, 0.0);
+            [self log:@"key seek %@ to=%0.1f", action == BrowserPlayerKeyActionSeek ? [NSString stringWithFormat:@"%+.0fs", value]
+                                                                                  : [NSString stringWithFormat:@"%.0f%%", value * 100.0], target];
+            [self seekToTarget:target];
+            NSString *what = action == BrowserPlayerKeyActionSeek
+                ? [NSString stringWithFormat:@"%@ %@", value > 0 ? @"▶▶" : @"◀◀", fabs(value) >= 60.0 ? @"1분" : [NSString stringWithFormat:@"%.0f초", fabs(value)]]
+                : [NSString stringWithFormat:@"%.0f%%", value * 100.0];
+            [self showSeekLabel:[NSString stringWithFormat:@"%@   %@ / %@", what, BrowserPlayerTimeString(target),
+                                 knownDuration ? BrowserPlayerTimeString(duration) : @"--:--"]];
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)stopKeyRepeat {
+    [self.keyRepeatTimer invalidate];
+    self.keyRepeatTimer = nil;
 }
 
 - (void)scrubByHorizontalDelta:(CGFloat)delta {
@@ -479,6 +636,21 @@ static NSString *BrowserNativePlayerPressPhaseString(UIPressPhase phase) {
 
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     UIPress *press = presses.anyObject;
+    double value = 0.0;
+    BrowserPlayerKeyAction action = BrowserPlayerKeyActionForPress(press, &value);
+    if (action != BrowserPlayerKeyActionNone) {
+        [self stopKeyRepeat];
+        [self performKeyboardAction:action value:value];
+        if (action == BrowserPlayerKeyActionSeek) {
+            __weak typeof(self) weakSelf = self;
+            self.keyRepeatTimer = [NSTimer scheduledTimerWithTimeInterval:0.4 repeats:NO block:^(__unused NSTimer *first) {
+                weakSelf.keyRepeatTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(__unused NSTimer *timer) {
+                    [weakSelf performKeyboardAction:action value:value];
+                }];
+            }];
+        }
+        return;
+    }
     if (press != nil && (press.type == UIPressTypeMenu || press.type == UIPressTypePlayPause || press.type == UIPressTypeSelect)) {
         BrowserLog(@"%@ pressesBegan type=%@ phase=%@",
               kBrowserNativePlayerInputLogPrefix,
@@ -488,8 +660,30 @@ static NSString *BrowserNativePlayerPressPhaseString(UIPressPhase phase) {
     [super pressesBegan:presses withEvent:event];
 }
 
+- (void)pressesChanged:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    double value = 0.0;
+    if (BrowserPlayerKeyActionForPress(presses.anyObject, &value) != BrowserPlayerKeyActionNone) {
+        return;
+    }
+    [super pressesChanged:presses withEvent:event];
+}
+
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    double value = 0.0;
+    if (BrowserPlayerKeyActionForPress(presses.anyObject, &value) != BrowserPlayerKeyActionNone) {
+        [self stopKeyRepeat];
+        return;
+    }
+    [super pressesCancelled:presses withEvent:event];
+}
+
 - (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     UIPress *press = presses.anyObject;
+    double keyValue = 0.0;
+    if (BrowserPlayerKeyActionForPress(press, &keyValue) != BrowserPlayerKeyActionNone) {
+        [self stopKeyRepeat];  // the action ran on the press
+        return;
+    }
     if (press != nil && (press.type == UIPressTypeMenu || press.type == UIPressTypePlayPause || press.type == UIPressTypeSelect)) {
         BrowserLog(@"%@ pressesEnded type=%@ phase=%@",
               kBrowserNativePlayerInputLogPrefix,
@@ -790,6 +984,26 @@ static NSString *BrowserNativePlayerPressPhaseString(UIPressPhase phase) {
 
 - (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     UIPress *press = presses.anyObject;
+    double keyValue = 0.0;
+    switch (BrowserPlayerKeyActionForPress(press, &keyValue)) {
+        case BrowserPlayerKeyActionSeek:
+            [self jumpBy:keyValue];
+            return;
+        case BrowserPlayerKeyActionTogglePlay:
+            [self togglePlayback];
+            return;
+        case BrowserPlayerKeyActionClose:
+            [self close];
+            return;
+        case BrowserPlayerKeyActionJumpFraction:
+#if BROWSER_HAS_VLC
+            self.mediaPlayer.position = keyValue;
+#endif
+            [self showControls];
+            return;
+        case BrowserPlayerKeyActionNone:
+            break;
+    }
     switch (press.type) {
         case UIPressTypeMenu:
             [self close];
@@ -815,6 +1029,10 @@ static NSString *BrowserNativePlayerPressPhaseString(UIPressPhase phase) {
 
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
     UIPress *press = presses.anyObject;
+    double keyValue = 0.0;
+    if (BrowserPlayerKeyActionForPress(press, &keyValue) != BrowserPlayerKeyActionNone) {
+        return; // keyboard: handled on release
+    }
     if (press.type == UIPressTypeMenu || press.type == UIPressTypeSelect || press.type == UIPressTypePlayPause ||
         press.type == UIPressTypeLeftArrow || press.type == UIPressTypeRightArrow ||
         press.type == UIPressTypeUpArrow || press.type == UIPressTypeDownArrow) {
