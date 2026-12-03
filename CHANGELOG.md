@@ -9,6 +9,10 @@ All notable changes to Orbrisa. The format follows [Keep a Changelog](https://ke
 - Leaving a YouTube video page and coming back to the same video asks "Full Screen?" again (before: once per video for the whole run).
 - Extraction checks (manifest, variant, first piece) wait at most 8 s each instead of 20 s, so one stalled answer no longer holds the extraction for about a minute across clients.
 - Launch log line `Media settings`: full screen video, Fit Page Width, Page Zoom, Thicker Text.
+- **Keyboard skip in the video players** (1.4.4 on the device: YouTube plays, but arrow keys did not skip well). AVPlayerViewController answers arrow keys with its scrubbing bar, which waits for a Select press; and each skip started from the current time while the previous seek was still running, so quick presses were lost. Keyboard keys are now handled by the player first (the Siri Remote keeps its own behaviour):
+  - ← / → and J / L: 10 s back / forward · ↑ / ↓: 1 minute forward / back · holding repeats (after 0.4 s, every 0.25 s)
+  - Space, Return, K: play / pause · 0–9: jump to 0 %–90 % · Esc: close
+  - Presses add up on the seek still running; seeks land on a nearby keyframe (±0.5 s) for speed; a label shows the step and "time / length" for 1.2 s. Same keys in the VLC player.
 
 ## [1.4.4] – 2026-12-03
 
