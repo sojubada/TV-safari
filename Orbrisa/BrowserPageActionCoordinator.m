@@ -1,4 +1,5 @@
 #import "BrowserPageActionCoordinator.h"
+#import "BrowserDiagnosticsLog.h"
 #import "BrowserLocalization.h"
 #import "BrowserLog.h"
 
