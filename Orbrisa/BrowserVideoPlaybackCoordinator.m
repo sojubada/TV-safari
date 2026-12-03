@@ -300,33 +300,39 @@ static NSString * const kBrowserYouTubePageFallbackUserAgent =
 }
 
 - (BOOL)handleSelectPressForVideoAtCursor {
+    CGPoint point = self.host.browserDOMCursorPoint;
+    // YouTube first and regardless of the "full screen video" setting: the page cannot play its own video on
+    // this WebKit (err=4), so with the setting off a click on the player did nothing at all.
+    if ([self isOnYouTubeVideoPage] && ![self.domInteractionService isVideoDismissTargetAtDOMPoint:point webView:self.host.browserWebView]) {
+        NSDictionary *youTubeVideoInfo = [self.domInteractionService directVideoInfoAtDOMPoint:point webView:self.host.browserWebView];
+        // On a YouTube video page a click anywhere in the player area counts: the page's own <video> is often
+        // in an error state there (err=4) and 0 px wide at moments, so "is it on the video" missed the click
+        // (diag 1.4.2: one click, no play-path line).
+        BOOL onVideo = youTubeVideoInfo.count > 0;
+        BOOL activation = !onVideo && [self.domInteractionService isVideoActivationTargetAtDOMPoint:point webView:self.host.browserWebView];
+        NSString *playerArea = (onVideo || activation) ? @"-" :
+            [self.domInteractionService youTubePlayerAreaAtDOMPoint:point webView:self.host.browserWebView];
+        BrowserDiagInfo(BrowserDiagCategoryInput, @"page click", nil,
+                        [NSString stringWithFormat:@"youtube watch (%.0f,%.0f) video=%@ activation=%@ playerArea=%@ fullscreenSetting=%@",
+                         point.x, point.y, onVideo ? @"yes" : @"no", activation ? @"yes" : @"no",
+                         playerArea.length > 0 ? playerArea : @"no", self.host.browserFullscreenVideoPlaybackEnabled ? @"on" : @"off"]);
+        if (onVideo || activation || playerArea.length > 0) {
+            [self logPlaybackPath:@"select" URL:self.host.browserWebView.request.URL];
+            return [self playYouTubeVideoOfCurrentPage];
+        }
+        return NO;
+    }
+
     if (![self isFullscreenVideoPlaybackEnabled]) {
         return NO;
     }
 
-    CGPoint point = self.host.browserDOMCursorPoint;
     if ([self.domInteractionService isVideoDismissTargetAtDOMPoint:point webView:self.host.browserWebView]) {
         return NO;
     }
 
     NSDictionary *directVideoInfo = [self.domInteractionService directVideoInfoAtDOMPoint:point
                                                                                    webView:self.host.browserWebView];
-    if ([self isOnYouTubeVideoPage]) {
-        // On a YouTube video page a click anywhere in the player area counts: the page's own <video> is often
-        // in an error state there (err=4) and 0 px wide at moments, so "is it on the video" missed the click
-        // (diag 1.4.2: one click, no play-path line).
-        BOOL onVideo = directVideoInfo.count > 0;
-        BOOL activation = !onVideo && [self.domInteractionService isVideoActivationTargetAtDOMPoint:point webView:self.host.browserWebView];
-        NSString *playerArea = (onVideo || activation) ? @"-" :
-            [self.domInteractionService youTubePlayerAreaAtDOMPoint:point webView:self.host.browserWebView];
-        BrowserDiagInfo(BrowserDiagCategoryInput, @"page click", nil,
-                        [NSString stringWithFormat:@"youtube watch (%.0f,%.0f) video=%@ activation=%@ playerArea=%@",
-                         point.x, point.y, onVideo ? @"yes" : @"no", activation ? @"yes" : @"no", playerArea.length > 0 ? playerArea : @"no"]);
-        if (onVideo || activation || playerArea.length > 0) {
-            [self logPlaybackPath:@"select" URL:self.host.browserWebView.request.URL];
-            return [self playYouTubeVideoOfCurrentPage];
-        }
-    }
     NSString *directVideoURLString = [self nativePlayableURLStringFromVideoInfo:directVideoInfo];
     if ([self isNativePlayableVideoURLString:directVideoURLString]) {
         NSURL *videoURL = [NSURL URLWithString:directVideoURLString];

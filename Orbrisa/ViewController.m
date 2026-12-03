@@ -637,6 +637,10 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
     [[BrowserDiagnosticsLog sharedLog] logSessionStart];
     BrowserDiagInfo(BrowserDiagCategoryMedia, @"media-safety", nil, BrowserMediaSafetySummary());
     BrowserDiagInfo(BrowserDiagCategoryStorage, @"storage", nil, BrowserStorageSummary());
+    BrowserDiagInfo(BrowserDiagCategoryMedia, @"settings", nil,
+                    [NSString stringWithFormat:@"fullscreenVideo=%@ fitPageWidth=%@ pageZoom=%lu%% thickerText=%@",
+                     [BrowserPreferencesStore new].fullscreenVideoPlaybackEnabled ? @"on" : @"off", BrowserWebView.fitsPageWidth ? @"on" : @"off",
+                     (unsigned long)[BrowserWebView pageZoomPercent], BrowserWebView.thickerText ? @"on" : @"off"]);
     // Compiled in the background and kept by WebKit, so only the first launch pays.
     [[BrowserContentBlockerController sharedController] prepareRuleListIfNeeded];
     [self trimCachesIfDiskIsLow];
@@ -840,9 +844,13 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
 /// The page's own player fails there (diag 1.4.2: err=4 over and over) and never starts, so the question that
 /// waits for a running video never came and nothing started playback.
 - (void)checkYouTubeVideoPage {
-    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
-        ![self.videoPlaybackCoordinator isOnYouTubeVideoPage]) {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        return;
+    }
+    if (![self.videoPlaybackCoordinator isOnYouTubeVideoPage]) {
+        // Left the video page: coming back to the same video asks again.
         self.youTubeWatchCandidate = nil;
+        self.youTubeWatchOffered = nil;
         return;
     }
     NSURLComponents *components = [NSURLComponents componentsWithURL:self.webview.request.URL resolvingAgainstBaseURL:NO];

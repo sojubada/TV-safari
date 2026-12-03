@@ -430,6 +430,8 @@ static NSString * const kBrowserYouTubeEmbedHostPage = @"https://www.reddit.com/
     return matchingCookies;
 }
 
+// Each check (manifest, variant, first piece) waits at most 8 s (was 20 s): with three checks per client and
+// several clients, one stalled answer used to hold the whole extraction for a minute.
 - (void)validatePlaybackResult:(BrowserYouTubeExtractionResult *)result
                        pageURL:(NSURL *)pageURL
                     completion:(void (^)(BrowserYouTubeExtractionResult * _Nullable result,
@@ -441,7 +443,7 @@ static NSString * const kBrowserYouTubeEmbedHostPage = @"https://www.reddit.com/
 
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:result.playbackURL];
     request.HTTPMethod = @"GET";
-    request.timeoutInterval = 20.0;
+    request.timeoutInterval = 8.0;
     [result.requestHeaders enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *value, __unused BOOL *stop) {
         if (value.length > 0) {
             [request setValue:value forHTTPHeaderField:key];
@@ -520,7 +522,7 @@ static NSString * const kBrowserYouTubeEmbedHostPage = @"https://www.reddit.com/
 
         NSMutableURLRequest *variantRequest = [NSMutableURLRequest requestWithURL:variantURL];
         variantRequest.HTTPMethod = @"GET";
-        variantRequest.timeoutInterval = 20.0;
+        variantRequest.timeoutInterval = 8.0;
         [result.requestHeaders enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *value, __unused BOOL *stop) {
             if (value.length > 0) {
                 [variantRequest setValue:value forHTTPHeaderField:key];
@@ -563,7 +565,7 @@ static NSString * const kBrowserYouTubeEmbedHostPage = @"https://www.reddit.com/
 
             NSMutableURLRequest *segmentRequest = [NSMutableURLRequest requestWithURL:segmentURL];
             segmentRequest.HTTPMethod = @"GET";
-            segmentRequest.timeoutInterval = 20.0;
+            segmentRequest.timeoutInterval = 8.0;
             [segmentRequest setValue:@"bytes=0-2047" forHTTPHeaderField:@"Range"];
             [result.requestHeaders enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *value, __unused BOOL *stop) {
                 if (value.length > 0) {

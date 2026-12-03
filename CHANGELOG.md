@@ -2,6 +2,14 @@
 
 All notable changes to Orbrisa. The format follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [1.4.5] – 2026-12-03
+
+### Fixed
+- **YouTube click depended on the "full screen video" setting**: the click path returned at once when that setting was off, before looking at the YouTube page, so a click on the player did nothing. On a YouTube video page the click now starts the extraction regardless of the setting (the page cannot play its own video on this WebKit). The click line also records the setting: `page click youtube watch … fullscreenSetting=on|off`.
+- Leaving a YouTube video page and coming back to the same video asks "Full Screen?" again (before: once per video for the whole run).
+- Extraction checks (manifest, variant, first piece) wait at most 8 s each instead of 20 s, so one stalled answer no longer holds the extraction for about a minute across clients.
+- Launch log line `Media settings`: full screen video, Fit Page Width, Page Zoom, Thicker Text.
+
 ## [1.4.4] – 2026-12-03
 
 ### Fixed
