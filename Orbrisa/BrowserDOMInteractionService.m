@@ -170,6 +170,16 @@ static NSString * const kBrowserHoverBody =
     "}"
     "return 'false';";
 
+- (NSString *)youTubePlayerAreaAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView {
+    NSString *body =
+        @"var start = resolvedElement || interactiveElement;"
+        "if (!start || !start.closest) { return ''; }"
+        "var area = start.closest('#movie_player, .html5-video-player, #player, #player-container-id, #player-container, ytm-player, .player-container, ytd-player, .ytp-cued-thumbnail-overlay, .ytm-autonav-bar');"
+        "if (!area) { return ''; }"
+        "return (area.id ? '#' + area.id : area.tagName.toLowerCase() + (area.classList.length ? '.' + area.classList[0] : ''));";
+    return [self evaluateResolvedElementJavaScriptAtPoint:point webView:webView body:body];
+}
+
 - (void)hoverStateAtPoint:(CGPoint)point
                   webView:(BrowserWebView *)webView
                completion:(void (^)(BOOL overLink))completion {

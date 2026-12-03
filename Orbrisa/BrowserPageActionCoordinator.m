@@ -510,6 +510,12 @@ static UIColor *BrowserPageActionTextColor(void) {
     [self.host browserPageActionCoordinatorPresentViewController:picker];
 }
 
+- (void)offerFullScreenForYouTubeVideoInWebView:(BrowserWebView *)webView {
+    BrowserDiagInfo(BrowserDiagCategoryMedia, @"youtube offer", nil,
+                    [NSString stringWithFormat:@"asking full screen for %@", webView.request.URL.absoluteString ?: @"-"]);
+    [self presentVideoChoiceForWebView:webView];
+}
+
 /// Asked once, as soon as the video runs: switch to full screen, or keep watching on the page.
 - (void)presentVideoChoiceForWebView:(BrowserWebView *)webView {
     UIAlertController *alertController = [UIAlertController alertControllerWithTitle:BrowserLocalized(@"Video Playing")

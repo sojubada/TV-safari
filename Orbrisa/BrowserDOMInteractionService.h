@@ -16,6 +16,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)evaluateEditableElementJavaScriptAtPoint:(CGPoint)point
                                                 webView:(BrowserWebView *)webView
                                                    body:(NSString *)body;
+/// On a YouTube page: the player container under the point ("#movie_player", "ytm-player" …), or "" if none.
+- (NSString *)youTubePlayerAreaAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView;
 - (NSString *)evaluateHoverStateJavaScriptAtPoint:(CGPoint)point
                                            webView:(BrowserWebView *)webView;
 /// Same question without waiting: the mouse asks it many times a second and must never block the main thread.

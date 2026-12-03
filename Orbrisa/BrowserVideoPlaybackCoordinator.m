@@ -36,6 +36,9 @@ static BOOL const kBrowserYouTubeNativeExtractionEnabled = YES;
 
 #pragma mark - Streams the page loaded
 
+static NSString * const kBrowserYouTubePageFallbackUserAgent =
+    @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Safari/605.1.15";
+
 - (BOOL)isOnYouTubeVideoPage {
     return kBrowserYouTubeNativeExtractionEnabled &&
         [[self youTubeExtractor] canExtractVideoFromPageURL:self.host.browserWebView.request.URL];
@@ -308,10 +311,21 @@ static BOOL const kBrowserYouTubeNativeExtractionEnabled = YES;
 
     NSDictionary *directVideoInfo = [self.domInteractionService directVideoInfoAtDOMPoint:point
                                                                                    webView:self.host.browserWebView];
-    if ([self isOnYouTubeVideoPage] &&
-        (directVideoInfo.count > 0 || [self.domInteractionService isVideoActivationTargetAtDOMPoint:point webView:self.host.browserWebView])) {
-        [self logPlaybackPath:@"select" URL:self.host.browserWebView.request.URL];
-        return [self playYouTubeVideoOfCurrentPage];
+    if ([self isOnYouTubeVideoPage]) {
+        // On a YouTube video page a click anywhere in the player area counts: the page's own <video> is often
+        // in an error state there (err=4) and 0 px wide at moments, so "is it on the video" missed the click
+        // (diag 1.4.2: one click, no play-path line).
+        BOOL onVideo = directVideoInfo.count > 0;
+        BOOL activation = !onVideo && [self.domInteractionService isVideoActivationTargetAtDOMPoint:point webView:self.host.browserWebView];
+        NSString *playerArea = (onVideo || activation) ? @"-" :
+            [self.domInteractionService youTubePlayerAreaAtDOMPoint:point webView:self.host.browserWebView];
+        BrowserDiagInfo(BrowserDiagCategoryInput, @"page click", nil,
+                        [NSString stringWithFormat:@"youtube watch (%.0f,%.0f) video=%@ activation=%@ playerArea=%@",
+                         point.x, point.y, onVideo ? @"yes" : @"no", activation ? @"yes" : @"no", playerArea.length > 0 ? playerArea : @"no"]);
+        if (onVideo || activation || playerArea.length > 0) {
+            [self logPlaybackPath:@"select" URL:self.host.browserWebView.request.URL];
+            return [self playYouTubeVideoOfCurrentPage];
+        }
     }
     NSString *directVideoURLString = [self nativePlayableURLStringFromVideoInfo:directVideoInfo];
     if ([self isNativePlayableVideoURLString:directVideoURLString]) {
@@ -690,6 +704,28 @@ static BOOL const kBrowserYouTubeNativeExtractionEnabled = YES;
             return;
         }
 
+        // The extraction failed, but the page itself may already have been handed a playable HLS manifest
+        // (diag 1.4.2: "Stream in Seite gefunden: manifest.googlevideo.com/api/manifest/hls_variant" twice on
+        // m.youtube.com/watch). That manifest is signed in its address and plays without cookies.
+        NSDictionary<NSString *, NSString *> *pageManifest = nil;
+        for (NSDictionary<NSString *, NSString *> *stream in weakSelf.host.browserWebView.capturedMediaStreams.reverseObjectEnumerator) {
+            NSURL *streamURL = [NSURL URLWithString:stream[@"url"] ?: @""];
+            if ([streamURL.host.lowercaseString isEqualToString:@"manifest.googlevideo.com"] &&
+                [streamURL.path containsString:@"hls_variant"]) {
+                pageManifest = stream;
+                break;
+            }
+        }
+        if (pageManifest != nil) {
+            NSURL *manifestURL = [NSURL URLWithString:pageManifest[@"url"]];
+            BrowserDiagInfo(BrowserDiagCategoryMedia, @"yt-fallback", trace,
+                            @"extraction failed: playing the HLS manifest the page itself received");
+            [weakSelf presentNativeVideoPlayerForURL:manifestURL
+                                               title:weakSelf.host.browserCurrentPageTitle
+                                      requestHeaders:@{@"User-Agent": kBrowserYouTubePageFallbackUserAgent}
+                                             cookies:@[]];
+            return;
+        }
         [weakSelf presentYouTubeExtractionError:error fallbackVideoInfo:videoInfo ?: @{}];
     }];
 }

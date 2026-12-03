@@ -2,6 +2,17 @@
 
 All notable changes to Orbrisa. The format follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [1.4.4] – 2026-12-03
+
+### Fixed
+- **YouTube never started playing** (diag 1.4.2, 22:47–22:48): no `play-path`, `yt-extract` or `youtube direct` line at all. Both ways in stayed shut — the page's own `<video>` failed with err=4 over and over, so the "Video Playing" question (which waits for a running video) never came, and the one click on the page was not recognised as a click on the video (the failing element was 0 px wide at moments). Meanwhile the page had already been handed a playable HLS manifest (`manifest.googlevideo.com/.../hls_variant`).
+  - On a YouTube video page (watch / shorts, live address, so the mobile site's in-page video changes count) the "Full Screen / on the page" question now comes 1.5 s after the page settles, once per video. Log: `Media youtube offer`.
+  - A click anywhere in the player area (`#movie_player`, `.html5-video-player`, `ytm-player`, …) starts the extraction. Each click on a YouTube video page is logged: `Input page click youtube watch (x,y) video= activation= playerArea=`.
+  - If the extraction fails, the HLS manifest the page itself received is played instead of an error box. Log: `Media yt-fallback`.
+
+### Known
+- The YouTube watch page still takes the web content process down on first open (1.4.1 and 1.4.2 logs); the browser reloads it as m.youtube.com/watch and the question above follows.
+
 ## [1.4.3] – 2026-12-02
 
 ### Fixed

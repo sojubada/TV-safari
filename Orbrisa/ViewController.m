@@ -543,6 +543,11 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
 
 @property (nonatomic) BrowserX1MouseController *x1MouseController;
 @property (nonatomic) BrowserMouseModalNavigator *mouseModalNavigator;
+// YouTube video pages: the full-screen question comes without waiting for the page's own video.
+@property (nonatomic, strong) NSTimer *youTubeWatchTimer;
+@property (nonatomic, copy) NSString *youTubeWatchCandidate;
+@property (nonatomic) CFTimeInterval youTubeWatchCandidateSince;
+@property (nonatomic, copy) NSString *youTubeWatchOffered;
 
 @property (nonatomic) BrowserDOMInteractionService *domInteractionService;
 @property (nonatomic) BrowserMenuCoordinator *menuCoordinator;
@@ -688,6 +693,11 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
     [self.x1MouseController start];
     self.mouseModalNavigator = [[BrowserMouseModalNavigator alloc] initWithCursorImage:[UIImage imageNamed:@"Cursor"]
                                                                                  size:self.remoteInputController.cursorView.bounds.size];
+    // Once a second: the mobile site changes videos without a page load, so the live address is watched.
+    __weak typeof(self) weakSelfForYouTube = self;
+    self.youTubeWatchTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(__unused NSTimer *timer) {
+        [weakSelfForYouTube checkYouTubeVideoPage];
+    }];
     __weak typeof(self) weakSelfForMouse = self;
     self.mouseModalNavigator.activeChanged = ^(BOOL active) {
         [weakSelfForMouse.remoteInputController setPageCursorSuppressed:active];
@@ -757,6 +767,7 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
 
 - (void)dealloc {
     [self.topBarScrollTimer invalidate];
+    [self.youTubeWatchTimer invalidate];
     [self.typingFlushTimer invalidate];
     [self.typingProofTimer invalidate];
     [self.stuckLoadTimer invalidate];
@@ -824,6 +835,36 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
 }
 
 #pragma mark - Notifications
+
+/// A YouTube video page whose address has held for 1.5 s gets the "Full Screen / on the page" question once.
+/// The page's own player fails there (diag 1.4.2: err=4 over and over) and never starts, so the question that
+/// waits for a running video never came and nothing started playback.
+- (void)checkYouTubeVideoPage {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
+        ![self.videoPlaybackCoordinator isOnYouTubeVideoPage]) {
+        self.youTubeWatchCandidate = nil;
+        return;
+    }
+    NSURLComponents *components = [NSURLComponents componentsWithURL:self.webview.request.URL resolvingAgainstBaseURL:NO];
+    NSString *videoID = nil;
+    for (NSURLQueryItem *item in components.queryItems) {
+        if ([item.name isEqualToString:@"v"]) {
+            videoID = item.value;
+        }
+    }
+    NSString *key = videoID.length > 0 ? videoID : (components.path ?: @"");
+    if (![key isEqualToString:self.youTubeWatchCandidate]) {
+        self.youTubeWatchCandidate = key;
+        self.youTubeWatchCandidateSince = CACurrentMediaTime();
+        return;
+    }
+    if ([key isEqualToString:self.youTubeWatchOffered] || CACurrentMediaTime() - self.youTubeWatchCandidateSince < 1.5 ||
+        self.presentedViewController != nil || [self browserRemoteInputControllerTabOverviewVisible]) {
+        return;
+    }
+    self.youTubeWatchOffered = key;
+    [self.pageActionCoordinator offerFullScreenForYouTubeVideoInWebView:self.webview];
+}
 
 - (void)handleApplicationDidBecomeActiveForMouse:(NSNotification *)notification {
     (void)notification;

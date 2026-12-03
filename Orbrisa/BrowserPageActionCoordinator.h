@@ -36,6 +36,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)hoverStateAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView;
 - (void)hoverStateAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView completion:(void (^)(BOOL overLink))completion;
 - (BOOL)handlePageSelectionAtDOMPoint:(CGPoint)point webView:(BrowserWebView *)webView;
+/// Asks "Full Screen / keep on the page" for a YouTube video page without waiting for the page's video to
+/// start (there it usually fails with err=4 and never starts).
+- (void)offerFullScreenForYouTubeVideoInWebView:(BrowserWebView *)webView;
 
 /// The Apple TV keyboard for a page field, skipping in-place keyboard typing
 /// (used when a keyboard looked attached but never sent a key).
