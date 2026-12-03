@@ -2,6 +2,11 @@
 
 All notable changes to Orbrisa. The format follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [1.4.4 + skip] – 2026-12-03 (rollback build, branch rollback/1.4.4-skip)
+
+1.4.4 exactly, plus only the keyboard skip of 1.4.5 — for going back if 1.4.5 misbehaves on the device.
+- Video players: ← / → and J / L 10 s · ↑ / ↓ 1 minute · holding repeats · Space / Return / K play–pause · 0–9 jump to 0–90 % · Esc close. Presses add up on a running seek; label with step and "time / length". Siri Remote unchanged.
+
 ## [1.4.4] – 2026-12-03
 
 ### Fixed
