@@ -5,6 +5,7 @@
 
 #import <dlfcn.h>
 #import <objc/message.h>
+#import "BrowserLocalization.h"
 #import <objc/runtime.h>
 
 static NSString * const kBrowserWebViewClassName = @"WKWebView";
@@ -907,6 +908,9 @@ static NSString *BrowserCookieAutoAcceptScript(void) {
         @"var WORDS = ['alle akzeptieren', 'alles akzeptieren', 'alle annehmen', 'alle cookies akzeptieren', 'alle zulassen', 'alle cookies zulassen', 'akzeptieren und schliessen', 'akzeptieren und schließen', 'zustimmen und weiter', 'einverstanden', 'akzeptieren', 'zustimmen', 'accept all', 'accept all cookies', 'allow all', 'allow all cookies', 'i agree', 'agree', 'accept', 'accept cookies', 'got it', 'tout accepter', 'accepter', \"j'accepte\", 'accetta tutto', 'accetta', 'accetto'];\n"
         @"function visible(el){ var r = el.getBoundingClientRect(); var s = getComputedStyle(el); return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none'; }\n"
         @"function roots(){ var list = [document]; var uc = document.querySelector('#usercentrics-root, #usercentrics-cmp-ui'); if (uc && uc.shadowRoot) { list.push(uc.shadowRoot); } return list; }\n"
+        // A word match alone also hit "OK"/"Accept" on shop and sign-in forms: the button must sit inside a
+        // cookie / consent / gdpr / privacy box.
+        @"function consentContext(b){ var n = b; for (var d = 0; n && d < 8; d++, n = n.parentElement) { var k = ((n.id || '') + ' ' + (typeof n.className === 'string' ? n.className : '') + ' ' + (n.getAttribute && n.getAttribute('aria-label') || '')).toLowerCase(); if (/cookie|consent|gdpr|privacy/.test(k)) { return true; } } return b.getRootNode && b.getRootNode() !== document; }\n"
         @"function tryClick(){\n"
         @"  var all = roots();\n"
         @"  for (var r = 0; r < all.length; r++) {\n"
@@ -920,7 +924,7 @@ static NSString *BrowserCookieAutoAcceptScript(void) {
         @"    for (var j = 0; j < buttons.length; j++) {\n"
         @"      var b = buttons[j];\n"
         @"      var t = (b.innerText || b.value || b.getAttribute('aria-label') || '').trim().toLowerCase().replace(/\\s+/g, ' ');\n"
-        @"      if (t.length > 0 && t.length < 40 && WORDS.indexOf(t) >= 0 && visible(b)) { b.click(); return true; }\n"
+        @"      if (t.length > 0 && t.length < 40 && WORDS.indexOf(t) >= 0 && visible(b) && consentContext(b)) { b.click(); return true; }\n"
         @"    }\n"
         @"  }\n"
         @"  return false;\n"
@@ -1061,7 +1065,7 @@ static NSString * const kBrowserThickerTextKey = @"ThickerText";
 static NSString *BrowserThickerTextScript(void) {
     return @"(function(){try{if(document.getElementById('__browser_thicker_text')){return;}"
             "var s=document.createElement('style');s.id='__browser_thicker_text';"
-            "s.textContent='html{-webkit-text-stroke-width:0.35px !important;}';"
+            "s.textContent='html{-webkit-text-stroke-width:0.35px !important;} .fa,.fas,.far,.fab,.material-icons,.material-symbols-outlined,[class*=\"icon\" i],[style*=\"text-fill-color\"]{-webkit-text-stroke-width:0 !important;}';"
             "(document.head||document.documentElement).appendChild(s);}catch(e){}})();";
 }
 
@@ -1173,7 +1177,32 @@ static NSString *BrowserThickerTextScript(void) {
     }
     BrowserInstallYouTubeCaptureUserScript(configuration);
     [self installMediaMessageHandlerInConfiguration:configuration];
+    [self attachRuntimeWebViewWithConfiguration:configuration userAgent:userAgent];
+}
 
+- (instancetype)initWithPopupConfiguration:(id)configuration userAgent:(NSString *)userAgent {
+    self = [super initWithFrame:CGRectZero];
+    if (self) {
+        BrowserEnsureWebKitRuntimeLoaded();
+        self.backgroundColor = UIColor.clearColor;
+        self.userAgent = userAgent;
+        self.scalesPageToFit = NO;
+        self.mediaStreams = [NSMutableArray array];
+        self.contentRuleListInstalled = YES;  // the shared user content controller already has it
+        [self attachRuntimeWebViewWithConfiguration:configuration userAgent:userAgent];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(handlePageZoomDidChange:) name:kBrowserPageZoomDidChangeNotification object:nil];
+        BrowserDiagInfo(BrowserDiagCategoryLifecycle, @"popup", nil,
+                        [NSString stringWithFormat:@"web view made from the opener's configuration ok=%d", self.runtimeWebView != nil]);
+    }
+    return self;
+}
+
+/// Makes the WKWebView with exactly `configuration` (WebKit refuses a pop-up made with any other) and wires it.
+- (void)attachRuntimeWebViewWithConfiguration:(id)configuration userAgent:(NSString *)userAgent {
+    Class webViewClass = NSClassFromString(kBrowserWebViewClassName);
+    if (webViewClass == Nil || configuration == nil) {
+        return;
+    }
     id webViewObject = ((id (*)(id, SEL))objc_msgSend)((id)webViewClass, @selector(alloc));
     SEL initializer = NSSelectorFromString(@"initWithFrame:configuration:");
     webViewObject = ((id (*)(id, SEL, CGRect, id))objc_msgSend)(webViewObject, initializer, self.bounds, configuration);
@@ -2180,7 +2209,10 @@ static NSString * const kBrowserMeasureContentScript =
                 newFit = MAX(base, MIN(current, 1.4));
                 decision = @"page fills the width: zoom kept";
             } else {
-                newFit = MIN(2.0, 0.88 * screenWidth / columnWidth);
+                // A narrow column (sign-in form, search results) zoomed to 200 % drops the layout to 960 px and
+                // the site switches to its tablet layout: those stop at 160 %.
+                CGFloat maxFit = columnWidth < 800.0 ? 1.6 : 2.0;
+                newFit = MIN(maxFit, 0.88 * screenWidth / columnWidth);
                 if (self.fitZoom > 0.0 && fabs(newFit - self.fitZoom) / self.fitZoom < 0.12) {
                     newFit = self.fitZoom;  // close enough: no relayout
                     decision = @"keep";
@@ -2287,9 +2319,24 @@ static NSString * const kBrowserMeasureContentScript =
     NSInteger navigationType = [self navigationTypeFromNavigationAction:navigationAction];
     BOOL isMainFrameRequest = YES;
 
+    // Links to apps (intent://, kakaotalk://, tel:, itms-apps: …) cannot open on the TV; letting them through
+    // only produced a "Could Not Load Webpage" box. Cancelled quietly and logged.
+    NSString *scheme = request.URL.scheme.lowercaseString;
+    if (scheme.length > 0 && ![@[@"http", @"https", @"about", @"blob", @"data", @"javascript"] containsObject:scheme]) {
+        BrowserDiagWarn(BrowserDiagCategoryNetwork, @"scheme-block", nil,
+                        [NSString stringWithFormat:@"blocked scheme=%@ len=%lu", scheme, (unsigned long)request.URL.absoluteString.length]);
+        if (decisionHandler != nil) {
+            decisionHandler(0);
+        }
+        return;
+    }
+
     SEL targetFrameSelector = NSSelectorFromString(@"targetFrame");
     if ([navigationAction respondsToSelector:targetFrameSelector]) {
         id targetFrame = ((id (*)(id, SEL))objc_msgSend)(navigationAction, targetFrameSelector);
+        if (targetFrame == nil) {
+            isMainFrameRequest = NO;  // a new window: not this tab's page
+        }
         SEL mainFrameSelector = NSSelectorFromString(@"isMainFrame");
         if (targetFrame != nil && [targetFrame respondsToSelector:mainFrameSelector]) {
             isMainFrameRequest = ((BOOL (*)(id, SEL))objc_msgSend)(targetFrame, mainFrameSelector);
@@ -2315,11 +2362,22 @@ createWebViewWithConfiguration:(id)configuration
 forNavigationAction:(id)navigationAction
 windowFeatures:(id)windowFeatures {
     (void)webView;
-    (void)configuration;
     (void)windowFeatures;
 
     NSURLRequest *request = [self requestFromNavigationAction:navigationAction];
     NSInteger navigationType = [self navigationTypeFromNavigationAction:navigationAction];
+
+    // A real pop-up keeps window.opener: sign-in (Google, Kakao, Apple) and payment windows send their result
+    // back to the page that opened them. Before, the address went to an unrelated new tab and the link was lost.
+    if (configuration != nil && [self.delegate respondsToSelector:@selector(webView:createPopupWebViewWithConfiguration:request:)]) {
+        id popup = [self.delegate webView:self createPopupWebViewWithConfiguration:configuration request:request];
+        id popupRuntime = [popup isKindOfClass:[BrowserWebView class]] ? ((BrowserWebView *)popup).runtimeWebView : nil;
+        BrowserDiagInfo(BrowserDiagCategoryLifecycle, @"popup-open", nil,
+                        [NSString stringWithFormat:@"navType=%ld made=%d host=%@", (long)navigationType, popupRuntime != nil, request.URL.host ?: @"-"]);
+        if (popupRuntime != nil) {
+            return popupRuntime;
+        }
+    }
 
     BOOL delegateHandlesNewTabRequests = [self.delegate respondsToSelector:@selector(webView:shouldCreateNewTabWithRequest:navigationType:)];
     BOOL handledInTab = NO;
@@ -2338,6 +2396,168 @@ windowFeatures:(id)windowFeatures {
     }
 
     return nil;
+}
+
+- (void)webViewDidClose:(id)webView {
+    (void)webView;
+    BrowserDiagInfo(BrowserDiagCategoryLifecycle, @"popup-close", nil, @"window.close closed=1");
+    if ([self.delegate respondsToSelector:@selector(browserWebViewDidRequestClose:)]) {
+        [self.delegate browserWebViewDidRequestClose:self];
+    }
+}
+
+#pragma mark - Page dialogs, sign-in, responses
+
+- (UIViewController *)browserPresentingViewController {
+    UIViewController *vc = self.window.rootViewController;
+    while (vc.presentedViewController != nil && !vc.presentedViewController.isBeingDismissed) {
+        vc = vc.presentedViewController;
+    }
+    return (vc.view.window != nil && !vc.isBeingDismissed) ? vc : nil;
+}
+
+// alert / confirm / prompt. Before none existed: alert() never showed and confirm() was always "cancel", so
+// delete / send / pay confirmations did nothing. The handler is called exactly once on every path.
+- (void)webView:(id)webView runJavaScriptAlertPanelWithMessage:(NSString *)message initiatedByFrame:(id)frame completionHandler:(void (^)(void))completionHandler {
+    (void)webView; (void)frame;
+    __block BOOL done = NO;
+    void (^finish)(void) = ^{
+        if (done) { return; }
+        done = YES;
+        if (completionHandler) { completionHandler(); }
+    };
+    BrowserDiagInfo(BrowserDiagCategoryUI, @"js-alert", nil, [NSString stringWithFormat:@"len=%lu", (unsigned long)message.length]);
+    UIViewController *presenter = [self browserPresentingViewController];
+    if (presenter == nil) {
+        finish();
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil message:message ?: @"" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"OK") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) { finish(); }]];
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)webView:(id)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message initiatedByFrame:(id)frame completionHandler:(void (^)(BOOL))completionHandler {
+    (void)webView; (void)frame;
+    __block BOOL done = NO;
+    void (^finish)(BOOL) = ^(BOOL ok) {
+        if (done) { return; }
+        done = YES;
+        BrowserDiagInfo(BrowserDiagCategoryUI, @"js-confirm", nil, [NSString stringWithFormat:@"answer=%d", ok]);
+        if (completionHandler) { completionHandler(ok); }
+    };
+    UIViewController *presenter = [self browserPresentingViewController];
+    if (presenter == nil) {
+        finish(NO);
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil message:message ?: @"" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *a) { finish(NO); }]];
+    [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"OK") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) { finish(YES); }]];
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)webView:(id)webView runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt defaultText:(NSString *)defaultText initiatedByFrame:(id)frame completionHandler:(void (^)(NSString *))completionHandler {
+    (void)webView; (void)frame;
+    __block BOOL done = NO;
+    void (^finish)(NSString *) = ^(NSString *value) {
+        if (done) { return; }
+        done = YES;
+        BrowserDiagInfo(BrowserDiagCategoryUI, @"js-prompt", nil, [NSString stringWithFormat:@"answered=%d len=%lu", value != nil, (unsigned long)value.length]);
+        if (completionHandler) { completionHandler(value); }
+    };
+    UIViewController *presenter = [self browserPresentingViewController];
+    if (presenter == nil) {
+        finish(nil);
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil message:prompt ?: @"" preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.text = defaultText ?: @""; }];
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *a) { finish(nil); }]];
+    [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"OK") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        finish(weakAlert.textFields.firstObject.text ?: @"");
+    }]];
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+// Server sign-in (HTTP Basic/Digest: routers, NAS, printers). Before, these pages stopped at 401.
+// Dispositions: 0 use credential, 1 default handling, 2 cancel.
+- (void)webView:(id)webView didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge *)challenge completionHandler:(void (^)(NSInteger, NSURLCredential *))completionHandler {
+    (void)webView;
+    NSString *method = challenge.protectionSpace.authenticationMethod;
+    BOOL isPasswordAuth = [method isEqualToString:NSURLAuthenticationMethodHTTPBasic] || [method isEqualToString:NSURLAuthenticationMethodHTTPDigest];
+    BrowserDiagInfo(BrowserDiagCategoryNetwork, @"auth-challenge", nil,
+                    [NSString stringWithFormat:@"method=%@ host=%@ prevFail=%ld", method ?: @"-", challenge.protectionSpace.host ?: @"-", (long)challenge.previousFailureCount]);
+    if (!isPasswordAuth || challenge.previousFailureCount >= 3) {
+        if (completionHandler) { completionHandler(isPasswordAuth ? 2 : 1, nil); }
+        return;
+    }
+    UIViewController *presenter = [self browserPresentingViewController];
+    if (presenter == nil) {
+        if (completionHandler) { completionHandler(2, nil); }
+        return;
+    }
+    __block BOOL done = NO;
+    void (^finish)(NSInteger, NSURLCredential *) = ^(NSInteger disposition, NSURLCredential *credential) {
+        if (done) { return; }
+        done = YES;
+        if (completionHandler) { completionHandler(disposition, credential); }
+    };
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:challenge.protectionSpace.host ?: BrowserLocalized(@"Sign In")
+                                                                   message:challenge.protectionSpace.realm ?: @""
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder = BrowserLocalized(@"Username"); }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) { field.placeholder = BrowserLocalized(@"Password"); field.secureTextEntry = YES; }];
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *a) { finish(2, nil); }]];
+    [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"Sign In") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+        NSString *user = weakAlert.textFields.count > 0 ? weakAlert.textFields[0].text : @"";
+        NSString *pass = weakAlert.textFields.count > 1 ? weakAlert.textFields[1].text : @"";
+        finish(0, [NSURLCredential credentialWithUser:user ?: @"" password:pass ?: @"" persistence:NSURLCredentialPersistenceForSession]);
+    }]];
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+// Files the TV cannot show (attachments, zip, apk …) on the main page. Before they ended in a cryptic error 102.
+// Frames are left alone: hidden download frames and adverts must not raise a box.
+- (void)webView:(id)webView decidePolicyForNavigationResponse:(id)navigationResponse decisionHandler:(void (^)(NSInteger policy))decisionHandler {
+    (void)webView;
+    BOOL forMainFrame = YES;
+    SEL mainSel = NSSelectorFromString(@"isForMainFrame");
+    if ([navigationResponse respondsToSelector:mainSel]) {
+        forMainFrame = ((BOOL (*)(id, SEL))objc_msgSend)(navigationResponse, mainSel);
+    }
+    BOOL canShow = YES;
+    SEL canShowSel = NSSelectorFromString(@"canShowMIMEType");
+    if ([navigationResponse respondsToSelector:canShowSel]) {
+        canShow = ((BOOL (*)(id, SEL))objc_msgSend)(navigationResponse, canShowSel);
+    }
+    NSURLResponse *response = nil;
+    SEL responseSel = NSSelectorFromString(@"response");
+    if ([navigationResponse respondsToSelector:responseSel]) {
+        response = ((id (*)(id, SEL))objc_msgSend)(navigationResponse, responseSel);
+    }
+    BOOL isAttachment = NO;
+    if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
+        NSString *disposition = [[(NSHTTPURLResponse *)response valueForHTTPHeaderField:@"Content-Disposition"] lowercaseString];
+        isAttachment = [disposition hasPrefix:@"attachment"];
+    }
+    if (forMainFrame && (!canShow || isAttachment)) {
+        BrowserDiagWarn(BrowserDiagCategoryNetwork, @"response-cancel", nil,
+                        [NSString stringWithFormat:@"canShow=%d attach=%d mime=%@ bytes=%lld", canShow, isAttachment, response.MIMEType ?: @"-", response.expectedContentLength]);
+        if (decisionHandler) { decisionHandler(0); }
+        UIViewController *presenter = [self browserPresentingViewController];
+        if (presenter != nil) {
+            NSString *message = [NSString stringWithFormat:@"%@\n(%@)", response.suggestedFilename ?: @"-", response.MIMEType ?: @"-"];
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:BrowserLocalized(@"This file cannot be opened on Apple TV")
+                                                                           message:message preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+            [presenter presentViewController:alert animated:YES completion:nil];
+        }
+        return;
+    }
+    if (decisionHandler) { decisionHandler(1); }
 }
 
 + (id)defaultWebsiteDataStore {

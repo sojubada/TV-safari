@@ -17,6 +17,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// The web content process ended. Without a reload the page keeps showing
 /// what it had drawn and nothing below it ever appears.
 - (void)browserWebViewWebContentProcessDidTerminate:(id _Nonnull)webView;
+/// window.open from the page: return a web view made with WebKit's `configuration` (initWithPopupConfiguration:)
+/// shown as a tab, without loading anything — WebKit loads it and keeps window.opener linked (sign-in and
+/// payment windows report back through it). nil = open the address in a plain new tab instead.
+- (nullable id)webView:(id _Nonnull)webView createPopupWebViewWithConfiguration:(id _Nonnull)configuration request:(NSURLRequest * _Nullable)request;
+/// The page called window.close() on a window it opened.
+- (void)browserWebViewDidRequestClose:(id _Nonnull)webView;
 
 @end
 
@@ -63,6 +69,9 @@ FOUNDATION_EXPORT NSString * const BrowserForceDarkPagesDidChangeNotification;
 - (instancetype)initWithCoder:(NSCoder *)coder NS_DESIGNATED_INITIALIZER;
 - (instancetype)initWithUserAgent:(NSString * _Nullable)userAgent
       allowsInlineMediaPlayback:(BOOL)allowsInlineMediaPlayback NS_DESIGNATED_INITIALIZER;
+/// A pop-up window (window.open). `configuration` is the one WebKit hands to createWebView…; it shares the
+/// opener's page scripts, rule list and message handler, so nothing is installed again.
+- (instancetype)initWithPopupConfiguration:(id _Nonnull)configuration userAgent:(NSString * _Nullable)userAgent NS_DESIGNATED_INITIALIZER;
 
 - (void)loadRequest:(NSURLRequest * _Nullable)request;
 /// Cancels whatever is loading.

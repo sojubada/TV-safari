@@ -42,7 +42,8 @@ static NSUInteger const kMaximumHistoryCount = 100;
     }
     
     self.httpsFirstAddress = nil;
-    if (![trimmedAddress hasPrefix:@"http://"] && ![trimmedAddress hasPrefix:@"https://"]) {
+    NSString *lowerAddress = trimmedAddress.lowercaseString;  // "HTTPS://…" typed in capitals is a scheme too
+    if (![lowerAddress hasPrefix:@"http://"] && ![lowerAddress hasPrefix:@"https://"]) {
         // HTTPS first. An address typed without a scheme is retried once over
         // http:// only if the secure connection cannot be made (see
         // httpFallbackRequestForFailedURL:).
@@ -109,7 +110,12 @@ static NSUInteger const kMaximumHistoryCount = 100;
 
 - (BOOL)shouldIgnoreLoadError:(NSError *)error {
     NSInteger errorCode = error.code;
-    return errorCode == 999 || errorCode == 204;
+    // NSURLErrorCancelled is -999 (the check compared 999 and never matched); WebKitErrorDomain 102 is a load
+    // the app itself stopped (policy: app links, files the TV cannot show, the phone-page switch).
+    if ([error.domain isEqualToString:@"WebKitErrorDomain"] && errorCode == 102) {
+        return YES;
+    }
+    return errorCode == NSURLErrorCancelled || errorCode == 204;
 }
 
 - (NSURLRequest *)requestForURLString:(NSString *)URLString {

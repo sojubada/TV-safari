@@ -1506,6 +1506,16 @@ static const CGFloat kBrowserMouseWheelStep = 120.0;
     // mouse scrolls with the wheel and with drag instead.
     [self stopEdgeAutoScroll];
     [self updateCursorImageForHover];
+    // Hover menus: the page gets no mouse events from tvOS, so once the pointer rests 0.3 s it is told.
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(sendMouseHoverDwell) object:nil];
+    if (!self.externalPrimaryHeld && rect.origin.y >= [self topBarBottomEdge] &&
+        [self.host respondsToSelector:@selector(browserRemoteInputControllerMouseHoverAtCursorPoint:)]) {
+        [self performSelector:@selector(sendMouseHoverDwell) withObject:nil afterDelay:0.3];
+    }
+}
+
+- (void)sendMouseHoverDwell {
+    [self.host browserRemoteInputControllerMouseHoverAtCursorPoint:self.cursorView.frame.origin];
 }
 
 - (void)handleExternalPrimaryClick {

@@ -58,6 +58,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)browserRemoteInputControllerScrollActiveContainerByDelta:(CGPoint)delta
                                                     atCursorPoint:(CGPoint)point
                                                        completion:(void (^)(BOOL moved))completion;
+/// The mouse pointer has rested 0.3 s on a page point: send the page hover events (menus that open on hover).
+- (void)browserRemoteInputControllerMouseHoverAtCursorPoint:(CGPoint)point;
 /// Mouse drag. What is under the pointer when the left button goes down: "page" (drag scrolls the page),
 /// "range" (an <input type=range>) or "dom" (slider, seek bar, map, canvas, carousel: the page gets the drag).
 - (void)browserRemoteInputControllerMouseDragKindAtCursorPoint:(CGPoint)point completion:(void (^)(NSString *kind))completion;

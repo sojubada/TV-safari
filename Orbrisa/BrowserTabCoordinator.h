@@ -48,6 +48,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)createNewTabLoadingHomePage:(BOOL)loadHomePage;
 - (BOOL)createNewTabWithRequest:(NSURLRequest *)request;
 - (void)switchToTabAtIndex:(NSInteger)tabIndex;
+/// window.open: a tab around a web view made from WebKit's configuration (nothing is loaded by us). nil if no room.
+- (nullable BrowserWebView *)createPopupTabWithConfiguration:(id)configuration request:(nullable NSURLRequest *)request;
+/// window.close() on a pop-up: close its tab and return to the tab that opened it.
+- (void)closePopupTabForWebView:(BrowserWebView *)webView;
 - (void)closeTabAtIndex:(NSInteger)tabIndex;
 /// Puts a new tab with no history in place of the active one and loads the
 /// request in it, so Back from there cannot return to the old pages.

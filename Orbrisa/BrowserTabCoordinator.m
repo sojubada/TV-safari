@@ -26,6 +26,8 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
 @property (nonatomic, weak) UIView *rootView;
 @property (nonatomic, weak) BrowserTopBarView *topMenuView;
 @property (nonatomic, weak) UIImageView *cursorView;
+/// Pop-up tab identifier → the tab that opened it, so window.close() returns there.
+@property (nonatomic) NSMutableDictionary<NSString *, NSString *> *openerTabIdentifiers;
 @property (nonatomic, weak) UIPanGestureRecognizer *manualScrollPanRecognizer;
 @property (nonatomic, weak) id webViewDelegate;
 @property (nonatomic) BOOL scrollViewAllowBounces;
@@ -216,6 +218,10 @@ static CGFloat const kThumbnailStagingOffset = 4096.0;
 - (BrowserWebView *)createConfiguredWebView {
     BrowserWebView *webView = [[BrowserWebView alloc] initWithUserAgent:self.preferencesStore.userAgent
                                             allowsInlineMediaPlayback:YES];
+    return [self configureWebView:webView];
+}
+
+- (BrowserWebView *)configureWebView:(BrowserWebView *)webView {
     webView.translatesAutoresizingMaskIntoConstraints = NO;
     webView.clipsToBounds = NO;
     webView.delegate = self.webViewDelegate;
@@ -642,6 +648,68 @@ static NSString * const kBrowserLastPageEdgeColorKey = @"BrowserLastPageEdgeColo
     [self.activeWebView loadRequest:request];
     [self persistSession];
     return YES;
+}
+
+- (BrowserWebView *)createPopupTabWithConfiguration:(id)configuration request:(NSURLRequest *)request {
+    BrowserTabViewModel *opener = self.activeTab;
+    BrowserWebView *popup = [[BrowserWebView alloc] initWithPopupConfiguration:configuration userAgent:self.preferencesStore.userAgent];
+    if (popup.runtimeWebView == nil) {
+        return nil;
+    }
+    [self captureSnapshotForTab:opener];
+    BrowserTabViewModel *tab = [self.viewModel addTab];
+    if (tab == nil) {
+        [self showMaxTabsAlert];
+        return nil;
+    }
+    [self configureWebView:popup];
+    self.webViewsByTabIdentifier[tab.identifier] = popup;
+    if (opener.identifier != nil) {
+        if (self.openerTabIdentifiers == nil) {
+            self.openerTabIdentifiers = [NSMutableDictionary dictionary];
+        }
+        self.openerTabIdentifiers[tab.identifier] = opener.identifier;
+    }
+    // WebKit loads the pop-up itself; loading here would break window.opener.
+    [self initWebView];
+    [self refreshActiveTabUI];
+    [self.rootView bringSubviewToFront:self.cursorView];
+    [self persistSession];
+    BrowserDiagInfo(BrowserDiagCategoryLifecycle, @"popup-tab", nil,
+                    [NSString stringWithFormat:@"tabs=%lu opener=%d host=%@", (unsigned long)self.viewModel.tabs.count, opener != nil, request.URL.host ?: @"-"]);
+    return popup;
+}
+
+- (void)closePopupTabForWebView:(BrowserWebView *)webView {
+    NSInteger index = NSNotFound;
+    NSString *identifier = nil;
+    for (NSInteger i = 0; i < (NSInteger)self.viewModel.tabs.count; i++) {
+        BrowserTabViewModel *tab = self.viewModel.tabs[i];
+        if (self.webViewsByTabIdentifier[tab.identifier] == webView) {
+            index = i;
+            identifier = tab.identifier;
+            break;
+        }
+    }
+    if (index == NSNotFound) {
+        BrowserDiagWarn(BrowserDiagCategoryLifecycle, @"popup-close", nil, @"tab for closing window not found count=0");
+        return;
+    }
+    NSString *openerIdentifier = self.openerTabIdentifiers[identifier];
+    [self.openerTabIdentifiers removeObjectForKey:identifier];
+    [self closeTabAtIndex:index];
+    NSInteger openerIndex = NSNotFound;
+    for (NSInteger i = 0; openerIdentifier != nil && i < (NSInteger)self.viewModel.tabs.count; i++) {
+        if ([((BrowserTabViewModel *)self.viewModel.tabs[i]).identifier isEqualToString:openerIdentifier]) {
+            openerIndex = i;
+            break;
+        }
+    }
+    if (openerIndex != NSNotFound && openerIndex != self.viewModel.activeTabIndex) {
+        [self switchToTabAtIndex:openerIndex];
+    }
+    BrowserDiagInfo(BrowserDiagCategoryLifecycle, @"popup-close", nil,
+                    [NSString stringWithFormat:@"closed index=%ld backToOpener=%d", (long)index, openerIndex != NSNotFound]);
 }
 
 - (void)switchToTabAtIndex:(NSInteger)tabIndex {

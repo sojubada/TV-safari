@@ -181,14 +181,16 @@ static UIColor *BrowserPageActionTextColor(void) {
                                                                          webView:webView
                                                                             body:[NSString stringWithFormat:@"var target = browserEditableTarget();"
                                                                                   "if (!target) { return 'false'; }"
-                                                                                  "if (typeof target.value !== 'undefined') { target.value = '%@'; }"
-                                                                                  "else { target.textContent = '%@'; }"
+                                                                                  "var val = '%@';"
+                                                                                  "if (target.isContentEditable) { if (target.focus) { target.focus(); } document.execCommand('selectAll', false, null); document.execCommand('insertText', false, val); }"
+                                                                                  "else if (typeof target.value !== 'undefined') { var proto = target.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; var desc = Object.getOwnPropertyDescriptor(proto, 'value'); if (desc && desc.set) { desc.set.call(target, val); } else { target.value = val; } }"
+                                                                                  "else { target.textContent = val; }"
                                                                                   "if (target.dispatchEvent) {"
                                                                                       "target.dispatchEvent(new Event('input', { bubbles: true }));"
                                                                                       "target.dispatchEvent(new Event('change', { bubbles: true }));"
                                                                                   "}"
-                                                                                  "if (target.form) { target.form.submit(); }"
-                                                                                  "return 'true';", escapedText, escapedText]];
+                                                                                  "if (target.form) { ""var sb = target.form.querySelector('button[type=submit],input[type=submit],button:not([type])'); if (typeof target.form.requestSubmit === 'function') { target.form.requestSubmit(); } else if (sb) { sb.click(); } else { target.form.submit(); }"" }"
+                                                                                  "return 'true';", escapedText]];
     }];
     UIAlertAction *doneAction = [UIAlertAction actionWithTitle:BrowserLocalized(@"Done")
                                                          style:UIAlertActionStyleDefault
@@ -199,13 +201,15 @@ static UIColor *BrowserPageActionTextColor(void) {
                                                                          webView:webView
                                                                             body:[NSString stringWithFormat:@"var target = browserEditableTarget();"
                                                                                   "if (!target) { return 'false'; }"
-                                                                                  "if (typeof target.value !== 'undefined') { target.value = '%@'; }"
-                                                                                  "else { target.textContent = '%@'; }"
+                                                                                  "var val = '%@';"
+                                                                                  "if (target.isContentEditable) { if (target.focus) { target.focus(); } document.execCommand('selectAll', false, null); document.execCommand('insertText', false, val); }"
+                                                                                  "else if (typeof target.value !== 'undefined') { var proto = target.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; var desc = Object.getOwnPropertyDescriptor(proto, 'value'); if (desc && desc.set) { desc.set.call(target, val); } else { target.value = val; } }"
+                                                                                  "else { target.textContent = val; }"
                                                                                   "if (target.dispatchEvent) {"
                                                                                       "target.dispatchEvent(new Event('input', { bubbles: true }));"
                                                                                       "target.dispatchEvent(new Event('change', { bubbles: true }));"
                                                                                   "}"
-                                                                                  "return 'true';", escapedText, escapedText]];
+                                                                                  "return 'true';", escapedText]];
     }];
     [alertController addAction:doneAction];
     if ([testedFormResponse isEqualToString:@"true"]) {
@@ -307,11 +311,13 @@ static UIColor *BrowserPageActionTextColor(void) {
     NSString *escapedText = [self.domInteractionService javaScriptEscapedString:text];
     NSString *body = [NSString stringWithFormat:@"var target = browserEditableTarget();"
                       "if (!target) { return 'false'; }"
-                      "if (typeof target.value !== 'undefined') { target.value = '%@'; }"
-                      "else { target.textContent = '%@'; }"
+                      "var val = '%@';"
+                      "if (target.isContentEditable) { if (target.focus) { target.focus(); } document.execCommand('selectAll', false, null); document.execCommand('insertText', false, val); }"
+                      "else if (typeof target.value !== 'undefined') { var proto = target.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; var desc = Object.getOwnPropertyDescriptor(proto, 'value'); if (desc && desc.set) { desc.set.call(target, val); } else { target.value = val; } }"
+                      "else { target.textContent = val; }"
                       "target.dispatchEvent(new Event('input', { bubbles: true }));"
                       "target.dispatchEvent(new Event('change', { bubbles: true }));"
-                      "return 'true';", escapedText, escapedText];
+                      "return 'true';", escapedText];
     [self.domInteractionService evaluateEditableElementJavaScriptAtPoint:point webView:webView body:body];
 }
 
@@ -320,8 +326,10 @@ static UIColor *BrowserPageActionTextColor(void) {
     NSString *body = [NSString stringWithFormat:@"var target = browserEditableTarget();"
                       "if (!target) { return 'false'; }"
                       "if (target.focus) { target.focus(); }"
-                      "if (typeof target.value !== 'undefined') { target.value = '%@'; }"
-                      "else { target.textContent = '%@'; }"
+                      "var val = '%@';"
+                      "if (target.isContentEditable) { if (target.focus) { target.focus(); } document.execCommand('selectAll', false, null); document.execCommand('insertText', false, val); }"
+                      "else if (typeof target.value !== 'undefined') { var proto = target.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; var desc = Object.getOwnPropertyDescriptor(proto, 'value'); if (desc && desc.set) { desc.set.call(target, val); } else { target.value = val; } }"
+                      "else { target.textContent = val; }"
                       "target.dispatchEvent(new Event('input', { bubbles: true }));"
                       "target.dispatchEvent(new Event('change', { bubbles: true }));"
                       "var keyInit = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };"
@@ -330,9 +338,9 @@ static UIColor *BrowserPageActionTextColor(void) {
                       "target.dispatchEvent(new KeyboardEvent('keyup', keyInit));"
                       "if (notHandled && target.form) {"
                           "if (typeof target.form.requestSubmit === 'function') { target.form.requestSubmit(); }"
-                          "else { target.form.submit(); }"
+                          "else { var sb = target.form.querySelector('button[type=submit],input[type=submit],button:not([type])'); if (sb) { sb.click(); } else { target.form.submit(); } }"
                       "}"
-                      "return 'true';", escapedText, escapedText];
+                      "return 'true';", escapedText];
     [self.domInteractionService evaluateEditableElementJavaScriptAtPoint:point webView:webView body:body];
 }
 

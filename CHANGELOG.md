@@ -2,6 +2,29 @@
 
 All notable changes to Orbrisa. The format follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [1.4.6] – 2026-12-19
+
+Site compatibility for pages other than Naver and YouTube (review bundle A–D, B6 left out).
+
+### Added
+- **Pop-up windows** (`window.open`, `target=_blank`): opened as a tab around a web view made from WebKit's own configuration, so `window.opener` stays linked (Google / Kakao / Apple sign-in and payment windows). `window.close()` closes the tab and returns to the opener. Log: `popup-open`, `popup-tab`, `popup-close`.
+- **Page dialogs**: `alert`, `confirm`, `prompt` shown as boxes (before: alert never appeared, confirm was always "cancel"). Log: `js-alert`, `js-confirm answer=`, `js-prompt`.
+- **Server sign-in** (HTTP Basic / Digest: routers, NAS, printers): user name and password box; cancelled after 3 failures. Log: `auth-challenge method= prevFail=`.
+- **Mouse hover**: when the pointer rests 0.3 s, the page receives over / enter / move and, on leaving, out / leave — hover menus open and close. Log every 25th change: `mouse hover element changes on this page=`.
+
+### Fixed
+- Text typed with the keyboard or the input box is now seen by React-style fields and rich editors (value set through the element's setter, `insertText` for editable areas).
+- Submit uses `requestSubmit()` → the form's submit button → `submit()` on both paths, so the page's own checks run.
+- App links (`intent:`, `kakaotalk:`, `tel:` …) are cancelled quietly instead of showing a load error. Log: `scheme-block`.
+- Files the TV cannot show on the main page (attachments, zip …) show one box; frames are left alone. Log: `response-cancel`.
+- Cancelled loads (−999), 204 and WebKit 102 no longer show an error box (the check compared +999).
+- The spinner no longer keeps turning when an older load fails.
+- Drag targets that fill the page (a wrapper with "slider" or "map" in its class) no longer take every drag.
+- Fit Page Width stops at 160 % for narrow columns (< 800 px), so sites keep the desktop layout.
+- Thicker text no longer outlines icon fonts.
+- Cookie auto-accept clicks a matching button only inside a cookie / consent / gdpr / privacy box.
+- `HTTPS://` typed in capitals is treated as an address.
+
 ## [1.4.5] – 2026-12-03
 
 ### Fixed

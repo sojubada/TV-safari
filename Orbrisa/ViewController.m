@@ -2193,16 +2193,24 @@ static CGFloat const kShowTopBarButtonHitSlop = 24.0;
                                                                     body:[NSString stringWithFormat:
                                                                           @"var target = browserEditableTarget();"
                                                                           "if (!target) { return 'false'; }"
-                                                                          "if (typeof target.value !== 'undefined') {"
-                                                                              "target.value = '%@';"
+                                                                          "var val = '%@';"
+                                                                          // Controlled inputs (React …) only notice a value set through the
+                                                                          // element's own setter; rich editors take inserted text.
+                                                                          "if (target.isContentEditable) {"
+                                                                              "if (target.focus) { target.focus(); }"
+                                                                              "document.execCommand('selectAll', false, null); document.execCommand('insertText', false, val);"
+                                                                          "} else if (typeof target.value !== 'undefined') {"
+                                                                              "var proto = target.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;"
+                                                                              "var desc = Object.getOwnPropertyDescriptor(proto, 'value');"
+                                                                              "if (desc && desc.set) { desc.set.call(target, val); } else { target.value = val; }"
                                                                               "if (target.setSelectionRange) {"
                                                                                   "try { target.setSelectionRange(target.value.length, target.value.length); } catch (error) {}"
                                                                               "}"
                                                                           "} else {"
-                                                                              "target.textContent = '%@';"
+                                                                              "target.textContent = val;"
                                                                           "}"
                                                                           "target.dispatchEvent(new Event('input', { bubbles: true }));"
-                                                                          "return 'true';", escaped, escaped]];
+                                                                          "return 'true';", escaped]];
 }
 
 - (void)hardwareKeyboardControllerDidSubmit:(BrowserHardwareKeyboardController *)controller {
@@ -2498,13 +2506,48 @@ static NSString * const kBrowserMouseDragScript =
       "t.dispatchEvent(new MouseEvent(type,o));}"
     "return{"
       "kind:function(x,y){var e=at(x,y);if(!e){return'page';}if(rng(e)){return'range';}"
-        "if(e.closest('[role=slider],[draggable=true],canvas,[class*=slider],[class*=progress],[class*=seek],[class*=scrub],[class*=timeline],[class*=swiper],[class*=carousel],[class*=map_],[class*=_map],[id*=map]')){return'dom';}"
+        "var m=e.closest('[role=slider],[draggable=true],canvas,[class*=slider],[class*=progress],[class*=seek],[class*=scrub],[class*=timeline],[class*=swiper],[class*=carousel],[class*=map_],[class*=_map],[id*=map]');"
+        // A page wrapper whose class happens to contain "slider" or "map" must not take every drag of the page.
+        "if(m){var c=m.getBoundingClientRect();if(c.width<window.innerWidth*0.8||c.height<window.innerHeight*0.8){return'dom';}}"
         "return'page';},"
       "start:function(x,y){var e=at(x,y);st={t:e,r:rng(e)};if(st.r){setR(st.r,x);return;}fire(e,'mousedown',x,y,1);},"
       "move:function(x,y){if(!st){return;}if(st.r){setR(st.r,x);return;}fire(at(x,y)||st.t,'mousemove',x,y,1);},"
       "end:function(x,y){if(!st){return;}if(st.r){setR(st.r,x);st.r.dispatchEvent(new Event('change',{bubbles:true}));st=null;return;}"
         "fire(at(x,y)||st.t,'mouseup',x,y,0);st=null;}"
     "};})();";
+
+// Hover for menus that open on mouseover / mouseenter. Out and leave go to what the pointer left, enter to every
+// ancestor newly entered (enter does not bubble, and menus usually listen on the <li>, not the link inside), so a
+// menu opened this way also closes again. CSS :hover cannot be reached from script.
+static NSString * const kBrowserMouseHoverScript =
+    @"(function(x,y){var H=window.__tvbHover||(window.__tvbHover={last:null,n:0});var e=document.elementFromPoint(x,y);"
+    "if(e===H.last){return '0';}"
+    "function chain(n){var a=[];while(n&&n.nodeType===1){a.push(n);n=n.parentElement;}return a;}"
+    "function fire(t,type,bubbles){try{var p=type.indexOf('pointer')===0;var o={bubbles:bubbles,cancelable:true,composed:true,clientX:x,clientY:y,view:window};"
+      "if(p){o.pointerId=1;o.pointerType='mouse';o.isPrimary=true;}t.dispatchEvent(p?new PointerEvent(type,o):new MouseEvent(type,o));}catch(err){}}"
+    "var oldC=chain(H.last&&H.last.isConnected?H.last:null),newC=chain(e);"
+    "if(oldC.length){fire(oldC[0],'pointerout',true);fire(oldC[0],'mouseout',true);}"
+    "oldC.forEach(function(n){if(newC.indexOf(n)<0){fire(n,'pointerleave',false);fire(n,'mouseleave',false);}});"
+    "if(e){fire(e,'pointerover',true);fire(e,'mouseover',true);"
+      "newC.slice().reverse().forEach(function(n){if(oldC.indexOf(n)<0){fire(n,'pointerenter',false);fire(n,'mouseenter',false);}});"
+      "fire(e,'pointermove',true);fire(e,'mousemove',true);}"
+    "H.last=e;H.n++;return String(H.n);})";
+
+- (void)browserRemoteInputControllerMouseHoverAtCursorPoint:(CGPoint)point {
+    if (self.webview.request == nil) {
+        return;
+    }
+    CGPoint dom = [self.domInteractionService DOMPointForCursorOrigin:point inView:self.view webView:self.webview];
+    NSString *script = [kBrowserMouseHoverScript stringByAppendingFormat:@"(%.1f,%.1f)", dom.x, dom.y];
+    [self.webview evaluateJavaScript:script completion:^(NSString *result, NSError *error) {
+        NSInteger count = result.integerValue;
+        // One line for the first hover on a page and every 25th after, so the log shows it works without flooding.
+        if (error == nil && (count == 1 || (count > 0 && count % 25 == 0))) {
+            BrowserDiagInfo(BrowserDiagCategoryInput, @"mouse hover", nil,
+                            [NSString stringWithFormat:@"element changes on this page=%ld dom=(%.0f,%.0f)", (long)count, dom.x, dom.y]);
+        }
+    }];
+}
 
 - (void)browserRemoteInputControllerMouseDragKindAtCursorPoint:(CGPoint)point completion:(void (^)(NSString *kind))completion {
     if (self.webview.request == nil) {
@@ -2778,6 +2821,17 @@ static NSString * const kBrowserMouseDragScript =
 }
 
 #pragma mark - BrowserWebViewDelegate
+
+- (id)webView:(id)webView createPopupWebViewWithConfiguration:(id)configuration request:(NSURLRequest *)request {
+    (void)webView;
+    return [self.tabCoordinator createPopupTabWithConfiguration:configuration request:request];
+}
+
+- (void)browserWebViewDidRequestClose:(id)webView {
+    if ([webView isKindOfClass:[BrowserWebView class]]) {
+        [self.tabCoordinator closePopupTabForWebView:(BrowserWebView *)webView];
+    }
+}
 
 - (BOOL)webView:(id)webView shouldCreateNewTabWithRequest:(NSURLRequest *)request navigationType:(NSInteger)navigationType {
     (void)webView;
@@ -3118,6 +3172,10 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
     if (failingURL != nil &&
         currentRequestURLString.length > 0 &&
         ![failingURL.absoluteString isEqualToString:currentRequestURLString]) {
+        // An older load failed (redirect, slash difference): the spinner stops only if nothing else is loading.
+        if (tab == self.tabCoordinator.activeTab && ![(BrowserWebView *)webView isLoading]) {
+            [self.topMenuView.loadingSpinner stopAnimating];
+        }
         return;
     }
 
