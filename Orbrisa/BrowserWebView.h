@@ -46,6 +46,8 @@ FOUNDATION_EXPORT NSString * const BrowserForceDarkPagesDidChangeNotification;
 @property (nonatomic, readonly, getter=canGoBack) BOOL canGoBack;
 @property (nonatomic, readonly, getter=canGoForward) BOOL canGoForward;
 @property (nonatomic, readonly, getter=isLoading) BOOL loading;
+/// The WKWebView inside (nil if WebKit could not make one). Handed back to WebKit for pop-up windows.
+@property (nonatomic, readonly, nullable, strong) id runtimeWebView;
 @property (nonatomic) BOOL scalesPageToFit;
 
 /// Whole-page magnification for every tab, like Ctrl + on a PC: text, images and layout grow together and the
