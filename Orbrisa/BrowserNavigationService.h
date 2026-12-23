@@ -20,6 +20,8 @@
 /// Many sites answer only at "www.": example.com itself has no address, or a certificate for www alone.
 /// Returns that address when `error` is one of those two, nil otherwise.
 - (NSURLRequest *)wwwRequestForFailedURL:(NSURL *)failedURL error:(NSError *)error;
+// The www address of a bare domain that never answered, or nil.
+- (nullable NSString *)wwwURLStringForSilentURLString:(nullable NSString *)URLString;
 - (BOOL)shouldIgnoreLoadError:(NSError *)error;
 
 @end

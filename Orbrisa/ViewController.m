@@ -3010,6 +3010,12 @@ static const NSTimeInterval kStablePageTime = 20.0;
                   kStuckLoadTimeout, urlString]];
     [self endHardwareTypingSession];
     [self.webview stopLoading];
+    NSString *wwwURLString = [self.navigationService wwwURLStringForSilentURLString:urlString];
+    if (wwwURLString != nil) {
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"www-retry", nil,
+                        [NSString stringWithFormat:@"code=0 host=%@", [NSURL URLWithString:wwwURLString].host]);
+        urlString = wwwURLString;
+    }
     [self.tabCoordinator recreateActiveWebViewLoadingURLString:urlString.length > 0 ? urlString : self.webview.request.URL.absoluteString];
     [self.view bringSubviewToFront:self.remoteInputController.cursorView];
 }

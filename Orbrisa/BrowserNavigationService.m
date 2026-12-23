@@ -83,6 +83,18 @@ static NSUInteger const kMaximumHistoryCount = 100;
     return components.URL != nil ? [self requestForURLString:components.URL.absoluteString] : nil;
 }
 
+- (NSString *)wwwURLStringForSilentURLString:(NSString *)URLString {
+    NSURLComponents *components = [NSURLComponents componentsWithString:URLString ?: @""];
+    NSArray<NSString *> *labels = [components.host.lowercaseString componentsSeparatedByString:@"."];
+    // example.com and example.co.kr, but not shop.example.com: that one rarely has a www of its own.
+    BOOL isBareDomain = labels.count == 2 || (labels.count == 3 && labels[1].length <= 3 && labels[2].length == 2);
+    if (!isBareDomain || [labels.firstObject isEqualToString:@"www"] || [labels.lastObject isEqualToString:@"local"]) {
+        return nil;
+    }
+    components.host = [@"www." stringByAppendingString:components.host];
+    return components.URL.absoluteString;
+}
+
 - (NSURLRequest *)googleSearchRequestForQuery:(NSString *)query {
     NSString *sanitizedQuery = [self sanitizedSearchQuery:query];
     if (sanitizedQuery.length == 0) {

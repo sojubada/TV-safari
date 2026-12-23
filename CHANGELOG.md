@@ -10,7 +10,7 @@ Fixes from a survey of 300 often-visited sites (visit, scroll, click) on the tvO
 - **Pictures the system cannot decode (WebP)**: a failed picture is loaded again by the app, decoded with libwebp and shown as PNG or JPEG. Adverts the blocker stops stay stopped. Switch: Settings > Compatibility > Repair Pictures That Fail (WebP). Log: `image-fallback`.
 - **Sites whose video stops the page**: after the first page death the in-page media of that one site is switched off, a notice says so, and the page opens again. List and reset: Settings > Video Playback > Sites With Video Switched Off. Log: `media-off-site`, `media-process`.
 - Stand-ins for `Notification`, `requestIdleCallback`, `navigator.serviceWorker` and `checkVisibility()`, so scripts that read them no longer stop.
-- `example.com` that has no address or only a certificate for `www` is tried once as `www.example.com`. Log: `www-retry`.
+- `example.com` that has no address or only a certificate for `www`, or that never answers, is tried once as `www.example.com`. Log: `www-retry`.
 
 - **Pop-ups on the page**: Back closes the pop-up on top first (its "do not show again" and close buttons, or hidden when it has none; never agree, buy, install or sign in) and only then leaves the page. Log: `page-popup`.
 - App-install layers and Google's sign-in bubble are hidden. New windows that lead to a blocked advert host are not opened.
