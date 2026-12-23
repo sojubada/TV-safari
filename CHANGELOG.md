@@ -2,6 +2,25 @@
 
 All notable changes to Orbrisa. The format follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+Fixes from a survey of 300 often-visited sites (visit, scroll, click) on the tvOS 16.4 simulator.
+
+### Added
+- **Pictures the system cannot decode (WebP)**: a failed picture is loaded again by the app, decoded with libwebp and shown as PNG or JPEG. Adverts the blocker stops stay stopped. Switch: Settings > Compatibility > Repair Pictures That Fail (WebP). Log: `image-fallback`.
+- **Sites whose video stops the page**: after the first page death the in-page media of that one site is switched off, a notice says so, and the page opens again. List and reset: Settings > Video Playback > Sites With Video Switched Off. Log: `media-off-site`, `media-process`.
+- Stand-ins for `Notification`, `requestIdleCallback`, `navigator.serviceWorker` and `checkVisibility()`, so scripts that read them no longer stop.
+- `example.com` that has no address or only a certificate for `www` is tried once as `www.example.com`. Log: `www-retry`.
+
+### Fixed
+- A load error was dropped without a message whenever another page was still on screen; the message and the retry over http now come.
+- After a page death or a hang the address asked for is opened, not the page shown before it.
+- A page that died a few seconds after finishing was reloaded for ever; it now has to stay up 20 s to count as recovered.
+- The cancelled load of the previous page no longer switches off the watchdog of the next one, and a page process that stays silent is replaced after 8 s instead of 30 s.
+- Fit Page Width takes the zoom back a little when the right edge of a page ends up off the screen (up to 15 %).
+- A video file whose server does not say what it is no longer ends the app (vimeo.com). Log: `file-check`.
+- `auth-challenge` is logged only for passwords and failures (it was 65 % of the log).
+
 ## [1.4.6] – 2026-12-19
 
 Site compatibility for pages other than Naver and YouTube (review bundle A–D, B6 left out).

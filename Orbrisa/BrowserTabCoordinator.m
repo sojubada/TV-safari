@@ -800,12 +800,15 @@ static NSString * const kBrowserLastPageEdgeColorKey = @"BrowserLastPageEdgeColo
 }
 
 - (void)recreateActiveWebViewPreservingCurrentURL {
+    [self recreateActiveWebViewLoadingURLString:self.activeWebView.request.URL.absoluteString];
+}
+
+- (void)recreateActiveWebViewLoadingURLString:(NSString *)currentURL {
     BrowserTabViewModel *tab = self.activeTab;
     if (tab == nil) {
         return;
     }
 
-    NSString *currentURL = self.activeWebView.request.URL.absoluteString;
     [self.webViewsByTabIdentifier[tab.identifier] removeFromSuperview];
     [self.webViewsByTabIdentifier removeObjectForKey:tab.identifier];
     tab.requestURL = currentURL ?: @"";

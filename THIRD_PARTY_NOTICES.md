@@ -10,6 +10,13 @@ Orbrisa uses **VLCKit** (TVVLCKit / VLCKit 4) for playing video formats the syst
 
 VLCKit is linked as a separate framework through Swift Package Manager (`https://github.com/videolan/vlckit`, version pinned in `Package.resolved`). Its source code is available from the project above. You may replace the VLCKit framework in the app bundle with a modified version.
 
+## libwebp
+
+Orbrisa uses **libwebp** 1.6.0 to show WebP pictures the system decoder fails on.
+
+- Project: https://chromium.googlesource.com/webm/libwebp, packaged by https://github.com/SDWebImage/libwebp-Xcode
+- License: BSD 3-Clause, Copyright (c) 2010, Google Inc.
+
 ## EasyList and EasyPrivacy
 
 The ad and tracker blocklist (`Orbrisa/adblock-rules.json`) is made from host entries of EasyList and EasyPrivacy.

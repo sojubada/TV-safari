@@ -67,6 +67,22 @@ static NSUInteger const kMaximumHistoryCount = 100;
     return [self requestForURLString:[@"http://" stringByAppendingString:address]];
 }
 
+- (NSURLRequest *)wwwRequestForFailedURL:(NSURL *)failedURL error:(NSError *)error {
+    if (![error.domain isEqualToString:NSURLErrorDomain] ||
+        (error.code != NSURLErrorCannotFindHost && error.code != NSURLErrorServerCertificateUntrusted)) {
+        return nil;
+    }
+    NSURLComponents *components = failedURL != nil ? [NSURLComponents componentsWithURL:failedURL resolvingAgainstBaseURL:NO] : nil;
+    NSString *host = components.host.lowercaseString;
+    NSCharacterSet *digitsAndDots = [NSCharacterSet characterSetWithCharactersInString:@"0123456789."];
+    BOOL isNumeric = [host stringByTrimmingCharactersInSet:digitsAndDots].length == 0;
+    if (isNumeric || ![host containsString:@"."] || [host containsString:@":"] || [host hasPrefix:@"www."] || [host hasSuffix:@".local"]) {
+        return nil;
+    }
+    components.host = [@"www." stringByAppendingString:host];
+    return components.URL != nil ? [self requestForURLString:components.URL.absoluteString] : nil;
+}
+
 - (NSURLRequest *)googleSearchRequestForQuery:(NSString *)query {
     NSString *sanitizedQuery = [self sanitizedSearchQuery:query];
     if (sanitizedQuery.length == 0) {

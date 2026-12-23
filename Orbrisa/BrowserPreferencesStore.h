@@ -35,6 +35,15 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)clearMobileFallbackHosts;
 - (BOOL)isBuiltInPhonePageHost:(NSString *)host;
 
+/// Sites whose media took the page down: their pages are made without in-page video from then on. The app's own
+/// player still plays what it finds there. Matched by exact host, "www." aside, so one part of a portal does
+/// not switch off the rest.
+@property (nonatomic, readonly) NSArray<NSString *> *mediaOffHosts;
+- (BOOL)isMediaOffHost:(nullable NSString *)host;
+- (void)addMediaOffHost:(nullable NSString *)host;
+- (void)removeMediaOffHost:(nullable NSString *)host;
+- (void)clearMediaOffHosts;
+
 - (void)ensureUserAgentConsistency;
 
 @end

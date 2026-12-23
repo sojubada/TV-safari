@@ -1,4 +1,5 @@
 #import "BrowserMenuCoordinator.h"
+#import "BrowserImageFallback.h"
 #import "BrowserDiagnosticsLog.h"
 #import "BrowserLocalization.h"
 #import "BrowserLog.h"
@@ -1995,6 +1996,41 @@ static NSUInteger const kBrowserFontSizeMax = 200;
     }];
 }
 
+- (BrowserAdvancedMenuItem *)mediaOffHostsMenuItem {
+    __weak typeof(self) weakSelf = self;
+    return [self advancedMenuItemWithTitle:BrowserLocalized(@"Sites With Video Switched Off")
+                                     style:UIAlertActionStyleDefault
+                                   handler:^{
+        NSArray<NSString *> *hosts = weakSelf.preferencesStore.mediaOffHosts;
+        NSString *message = hosts.count == 0
+            ? BrowserLocalized(@"None. A site is added here when its video stops the page.")
+            : [hosts componentsJoinedByString:@"\n"];
+        UIAlertController *alert = [weakSelf browserAlertControllerWithTitle:BrowserLocalized(@"Sites With Video Switched Off")
+                                                                     message:message];
+        if (hosts.count > 0) {
+            [alert addAction:[weakSelf browserActionWithTitle:BrowserLocalized(@"Clear the List")
+                                                        style:UIAlertActionStyleDestructive
+                                                      handler:^(__unused UIAlertAction *action) {
+                [weakSelf.preferencesStore clearMediaOffHosts];
+                BrowserDiagInfo(BrowserDiagCategoryMedia, @"media-off-site", nil, @"list cleared count=0");
+            }]];
+        }
+        [alert addAction:[weakSelf browserCancelAction]];
+        [weakSelf.host browserPresentViewController:alert];
+    }];
+}
+
+- (BrowserAdvancedMenuItem *)imageFallbackToggleMenuItem {
+    __weak typeof(self) weakSelf = self;
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Repair Pictures That Fail (WebP)")
+                                   value:^BOOL{ return BrowserImageFallbackWanted(); }
+                                 changed:^(BOOL on) {
+        [[NSUserDefaults standardUserDefaults] setBool:on forKey:BrowserImageFallbackEnabledDefaultsKey];
+        BrowserDiagInfo(BrowserDiagCategoryUI, @"image-fallback", nil, on ? @"switch=1" : @"switch=0");
+        [weakSelf.host browserRecreateActiveWebViewPreservingCurrentURL];
+    }];
+}
+
 - (BrowserAdvancedMenuItem *)diagnosticLogMenuItem {
     __weak typeof(self) weakSelf = self;
     return [self advancedMenuItemWithTitle:BrowserLocalized(@"Diagnostic Log")
@@ -2102,6 +2138,7 @@ static NSUInteger const kBrowserFontSizeMax = 200;
                                                items:@[
             [self fullscreenVideoPlaybackToggleMenuItem],
             [self webPageMediaToggleMenuItem],
+            [self mediaOffHostsMenuItem],
         ]],
         [BrowserAdvancedMenuSection sectionWithTitle:BrowserLocalized(@"Compatibility")
                                                items:@[
@@ -2110,6 +2147,7 @@ static NSUInteger const kBrowserFontSizeMax = 200;
             [self contentBlockingToggleMenuItem],
             [self lightenHeavySitesToggleMenuItem],
             [self mobileFallbackHostsMenuItem],
+            [self imageFallbackToggleMenuItem],
         ]],
         [BrowserAdvancedMenuSection sectionWithTitle:BrowserLocalized(@"Maintenance")
                                                items:@[

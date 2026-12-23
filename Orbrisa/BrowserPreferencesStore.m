@@ -13,6 +13,7 @@ static NSString * const kDpadScrollEnabledDefaultsKey = @"DpadScrollEnabled";
 static NSString * const kEdgeAutoScrollEnabledDefaultsKey = @"EdgeAutoScrollEnabled";
 static NSString * const kTapToClickEnabledDefaultsKey = @"TapToClickEnabled";
 static NSString * const kMobileFallbackHostsDefaultsKey = @"MobileFallbackHosts";
+static NSString * const kMediaOffHostsDefaultsKey = @"MediaOffHosts";
 static NSString * const kLightenHeavySitesEnabledDefaultsKey = @"LightenHeavySitesEnabled";
 
 static NSUInteger const kDefaultTextFontSize = 100;
@@ -215,6 +216,41 @@ static NSUInteger const kMaximumTextFontSize = 200;
 
 - (void)clearMobileFallbackHosts {
     [[self defaults] removeObjectForKey:kMobileFallbackHostsDefaultsKey];
+}
+
+- (NSString *)mediaOffKeyForHost:(NSString *)host {
+    NSString *lowercase = host.lowercaseString;
+    return [lowercase hasPrefix:@"www."] ? [lowercase substringFromIndex:4] : lowercase;
+}
+
+- (NSArray<NSString *> *)mediaOffHosts {
+    return [[self defaults] arrayForKey:kMediaOffHostsDefaultsKey] ?: @[];
+}
+
+- (BOOL)isMediaOffHost:(NSString *)host {
+    return host.length > 0 && [[self mediaOffHosts] containsObject:[self mediaOffKeyForHost:host]];
+}
+
+- (void)addMediaOffHost:(NSString *)host {
+    if (host.length == 0 || [self isMediaOffHost:host]) {
+        return;
+    }
+    NSMutableArray<NSString *> *hosts = [[self mediaOffHosts] mutableCopy];
+    [hosts addObject:[self mediaOffKeyForHost:host]];
+    while (hosts.count > 200) {
+        [hosts removeObjectAtIndex:0];
+    }
+    [[self defaults] setObject:hosts forKey:kMediaOffHostsDefaultsKey];
+}
+
+- (void)removeMediaOffHost:(NSString *)host {
+    NSMutableArray<NSString *> *hosts = [[self mediaOffHosts] mutableCopy];
+    [hosts removeObject:[self mediaOffKeyForHost:host] ?: @""];
+    [[self defaults] setObject:hosts forKey:kMediaOffHostsDefaultsKey];
+}
+
+- (void)clearMediaOffHosts {
+    [[self defaults] removeObjectForKey:kMediaOffHostsDefaultsKey];
 }
 
 - (BOOL)lightenHeavySitesEnabled {

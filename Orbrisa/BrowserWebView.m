@@ -1,6 +1,7 @@
 #import "BrowserDiagnosticsLog.h"
 #import "BrowserWebView.h"
 #import "BrowserContentBlockerController.h"
+#import "BrowserImageFallback.h"
 #import "BrowserLog.h"
 
 #import <dlfcn.h>
@@ -941,6 +942,31 @@ static NSString *BrowserForceDarkScript(BOOL enabled) {
     return [NSString stringWithFormat:@"%@(%@);", BrowserForceDarkScriptFunction(), enabled ? @"true" : @"false"];
 }
 
+// Browser features many sites read without asking first. Missing, the read itself throws and takes the rest of
+// the site's script with it (site survey: Notification, requestIdleCallback, serviceWorker, checkVisibility).
+// Each answers "not allowed" or "nothing there", which sites handle; what the engine already has is left alone.
+static NSString *BrowserMissingFeaturesScript(void) {
+    return
+        @"(function(){\n"
+        @"var w=window,n=navigator;\n"
+        @"function put(o,k,v){try{if(!(k in o)){Object.defineProperty(o,k,{value:v,writable:true,configurable:true});}}catch(e){}}\n"
+        @"var N=function Notification(){};N.permission='denied';N.maxActions=0;\n"
+        @"N.requestPermission=function(f){if(typeof f==='function'){setTimeout(function(){f('denied');},0);}return Promise.resolve('denied');};\n"
+        @"N.prototype.close=function(){};N.prototype.addEventListener=function(){};N.prototype.removeEventListener=function(){};\n"
+        @"put(w,'Notification',N);\n"
+        @"put(w,'requestIdleCallback',function(f,o){var s=Date.now();return setTimeout(function(){f({didTimeout:false,timeRemaining:function(){return Math.max(0,50-(Date.now()-s));}});},1);});\n"
+        @"put(w,'cancelIdleCallback',function(i){clearTimeout(i);});\n"
+        @"if(w.isSecureContext){put(n,'serviceWorker',{controller:null,ready:new Promise(function(){}),oncontrollerchange:null,onmessage:null,\n"
+        @" register:function(){return Promise.reject(new DOMException('Service workers are not available','NotSupportedError'));},\n"
+        @" getRegistration:function(){return Promise.resolve(undefined);},getRegistrations:function(){return Promise.resolve([]);},\n"
+        @" startMessages:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return true;}});}\n"
+        @"put(Element.prototype,'checkVisibility',function(o){o=o||{};if(!this.isConnected||!this.getClientRects().length){return false;}\n"
+        @" var s=getComputedStyle(this);if((o.checkVisibilityCSS||o.visibilityProperty)&&s.visibility!=='visible'){return false;}\n"
+        @" if((o.checkOpacity||o.opacityProperty)){for(var e=this;e&&e.nodeType===1;e=e.parentElement){if(getComputedStyle(e).opacity==='0'){return false;}}}\n"
+        @" return true;});\n"
+        @"})();";
+}
+
 static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     if (configuration == nil) {
         return;
@@ -976,6 +1002,13 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     userScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(userScript, userScriptInitializer, BrowserYouTubeRequestCaptureScript(), 0, NO);
     if (userScript != nil) {
         ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, userScript);
+    }
+
+    // Before the site's own scripts, in every frame.
+    id featuresScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
+    featuresScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(featuresScript, userScriptInitializer, BrowserMissingFeaturesScript(), 0, NO);
+    if (featuresScript != nil) {
+        ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, featuresScript);
     }
 
     // Video stream capture: at document start (0), in every frame, so players in iframes are seen too.
@@ -1034,6 +1067,12 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 @property (nonatomic) NSUInteger zoomGeneration;
 @property (nonatomic) BOOL contentRuleListInstalled;
 @property (nonatomic) NSUInteger fitGeneration;
+/// Largest zoom at which the pages of `zoomLimitHost` still fit the screen (0 = no limit found).
+@property (nonatomic) CGFloat zoomLimit;
+@property (nonatomic, copy) NSString *zoomLimitHost;
+/// The process WebKit draws and plays media in, watched for a while after each page load.
+@property (nonatomic) pid_t mediaProcessIdentifier;
+@property (nonatomic) NSUInteger mediaProcessChanges;
 
 @end
 
@@ -1114,6 +1153,7 @@ static NSString *BrowserThickerTextScript(void) {
     if (![BrowserWebView fitsPageWidth]) {
         self.fitZoom = 0.0;
     }
+    self.zoomLimit = 0.0;
     [self applyPageScalingIfNeeded];
     [self measurePageForFitAfterDelay:0.6];
 }
@@ -1176,6 +1216,7 @@ static NSString *BrowserThickerTextScript(void) {
                                                  object:nil];
     }
     BrowserInstallYouTubeCaptureUserScript(configuration);
+    [BrowserImageFallback installInConfiguration:configuration];
     [self installMediaMessageHandlerInConfiguration:configuration];
     [self attachRuntimeWebViewWithConfiguration:configuration userAgent:userAgent];
 }
@@ -1678,6 +1719,11 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     self.loading = NO;
 }
 
+- (BOOL)isEngineLoading {
+    SEL selector = NSSelectorFromString(@"isLoading");
+    return [self.runtimeWebView respondsToSelector:selector] ? ((BOOL (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector) : self.loading;
+}
+
 - (void)loadHTMLString:(NSString *)html {
     if (html.length == 0 || self.runtimeWebView == nil) {
         return;
@@ -1980,7 +2026,8 @@ static NSString *BrowserZoomMethodName(BrowserZoomMethod method) {
 - (CGFloat)targetZoom {
     CGFloat base = [BrowserWebView pageZoomPercent] / 100.0;
     if (self.fitZoom > 0.0 && [BrowserWebView fitsPageWidth]) {
-        return MIN(2.0, MAX(base, self.fitZoom));
+        CGFloat zoom = MIN(2.0, MAX(base, self.fitZoom));
+        return self.zoomLimit > 0.0 ? MIN(zoom, self.zoomLimit) : zoom;
     }
     return base;
 }
@@ -2233,7 +2280,68 @@ static NSString * const kBrowserMeasureContentScript =
                             [NSString stringWithFormat:@"%@ column=%.0f of %.0f (%.0f%%, n=%ld) at %.0f%% -> %.0f%% (%@)",
                              host, columnWidth, layoutWidth, ratio * 100.0, (long)count, current * 100.0, target * 100.0, decision]);
             [self applyPageScalingIfNeeded];
+            [self limitZoomToPageWidthForGeneration:generation];
         }];
+    });
+}
+
+// Zoomed, some desktop pages get a window narrower than their fixed minimum width, and their right edge ends up
+// off the screen (19 of 250 sites in the survey). A small overflow is taken back from the zoom. A large one is
+// left: such pages are wider than the screen by design, and fitting them would make the text tiny.
+- (void)limitZoomToPageWidthForGeneration:(NSUInteger)generation {
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil || generation != self.zoomGeneration || ![BrowserWebView fitsPageWidth]) {
+            return;
+        }
+        NSString *script = @"(function(){var d=document.documentElement;return d?window.innerWidth+' '+d.scrollWidth:'';})()";
+        [self evaluateJavaScript:script completion:^(NSString *result, NSError *error) {
+            NSArray<NSString *> *parts = [result componentsSeparatedByString:@" "];
+            if (error != nil || parts.count != 2 || generation != self.zoomGeneration || parts[0].doubleValue < 100.0) {
+                return;
+            }
+            CGFloat overflow = parts[1].doubleValue / parts[0].doubleValue;
+            CGFloat current = self.appliedZoom > 0.0 ? self.appliedZoom : 1.0;
+            if (overflow < 1.01 || overflow > 1.15 || current <= 1.0) {
+                return;
+            }
+            self.zoomLimit = MAX(1.0, floor(current / overflow * 100.0) / 100.0);
+            self.zoomLimitHost = self.request.URL.host;
+            BrowserDiagInfo(BrowserDiagCategoryUI, @"fit page width", nil,
+                            [NSString stringWithFormat:@"%@ page=%.0f window=%.0f at %.0f%% -> at most %.0f%% (right edge was cut off)",
+                             self.zoomLimitHost ?: @"?", parts[1].doubleValue, parts[0].doubleValue, current * 100.0, self.zoomLimit * 100.0]);
+            [self applyPageScalingIfNeeded];
+        }];
+    });
+}
+
+#pragma mark - Media process
+
+// Drawing and media run in a process of their own. When it dies the page may stay alive but blank, and WebKit
+// tells nobody. Its number changing twice within a minute of a page load is that case.
+- (void)watchMediaProcessForGeneration:(NSUInteger)generation secondsLeft:(NSInteger)secondsLeft {
+    SEL selector = NSSelectorFromString(@"_gpuProcessIdentifier");
+    if (generation != self.zoomGeneration || secondsLeft <= 0 || ![self.runtimeWebView respondsToSelector:selector]) {
+        return;
+    }
+    pid_t identifier = ((pid_t (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
+    if (identifier > 0) {
+        if (self.mediaProcessIdentifier > 0 && identifier != self.mediaProcessIdentifier) {
+            self.mediaProcessChanges += 1;
+        }
+        self.mediaProcessIdentifier = identifier;
+    }
+    if (self.mediaProcessChanges >= 2) {
+        self.mediaProcessChanges = 0;
+        if ([self.delegate respondsToSelector:@selector(browserWebViewMediaProcessKeepsDying:)]) {
+            [self.delegate browserWebViewMediaProcessKeepsDying:self];
+        }
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf watchMediaProcessForGeneration:generation secondsLeft:secondsLeft - 1];
     });
 }
 
@@ -2248,6 +2356,13 @@ static NSString * const kBrowserMeasureContentScript =
     (void)webView;
     (void)navigation;
     self.zoomGeneration += 1;
+    NSString *host = [self currentURL].host;
+    if (self.zoomLimit > 0.0 && ![host isEqualToString:self.zoomLimitHost]) {
+        self.zoomLimit = 0.0;
+        self.zoomLimitHost = nil;
+    }
+    self.mediaProcessChanges = 0;
+    [self watchMediaProcessForGeneration:self.zoomGeneration secondsLeft:60];
     [self refreshCachedLayoutWidth];
     // A new page: forget the streams of the previous one.
     [self.mediaStreams removeAllObjects];
@@ -2487,8 +2602,11 @@ windowFeatures:(id)windowFeatures {
     (void)webView;
     NSString *method = challenge.protectionSpace.authenticationMethod;
     BOOL isPasswordAuth = [method isEqualToString:NSURLAuthenticationMethodHTTPBasic] || [method isEqualToString:NSURLAuthenticationMethodHTTPDigest];
-    BrowserDiagInfo(BrowserDiagCategoryNetwork, @"auth-challenge", nil,
-                    [NSString stringWithFormat:@"method=%@ host=%@ prevFail=%ld", method ?: @"-", challenge.protectionSpace.host ?: @"-", (long)challenge.previousFailureCount]);
+    // Every secure connection asks here once for its certificate; those lines were 65 % of the log.
+    if (isPasswordAuth || challenge.previousFailureCount > 0) {
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"auth-challenge", nil,
+                        [NSString stringWithFormat:@"method=%@ host=%@ prevFail=%ld", method ?: @"-", challenge.protectionSpace.host ?: @"-", (long)challenge.previousFailureCount]);
+    }
     if (!isPasswordAuth || challenge.previousFailureCount >= 3) {
         if (completionHandler) { completionHandler(isPasswordAuth ? 2 : 1, nil); }
         return;

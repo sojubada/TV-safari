@@ -134,6 +134,50 @@ static NSString * const kBrowserRuleListIdentifier = @"BrowserAdBlockRules-v2";
     return [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
 }
 
+// Every rule but the cosmetic one names a single host, so a set of hosts answers for the whole list.
+- (NSSet<NSString *> *)blockedHosts {
+    static NSSet<NSString *> *hosts = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSMutableArray<NSDictionary *> *rules = [[self contentBlockingRulesJSON] mutableCopy];
+        NSString *path = [[NSBundle mainBundle] pathForResource:@"adblock-rules" ofType:@"json"];
+        NSData *data = path.length > 0 ? [NSData dataWithContentsOfFile:path] : nil;
+        id parsed = data.length > 0 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+        if ([parsed isKindOfClass:[NSArray class]]) {
+            [rules addObjectsFromArray:parsed];
+        }
+        NSMutableSet<NSString *> *found = [NSMutableSet set];
+        for (NSDictionary *rule in rules) {
+            NSString *host = rule[@"trigger"][@"url-filter"];
+            for (NSString *part in @[@"^https?://([^/]+\\.)?", @"[:/]", @".*", @"\\"]) {
+                host = [host stringByReplacingOccurrencesOfString:part withString:@""];
+            }
+            if ([host containsString:@"."]) {
+                [found addObject:host.lowercaseString];
+            }
+        }
+        hosts = [found copy];
+    });
+    return hosts;
+}
+
+- (BOOL)blocksHost:(NSString *)host {
+    NSNumber *wanted = [[NSUserDefaults standardUserDefaults] objectForKey:BrowserContentBlockingEnabledDefaultsKey];
+    if (host.length == 0 || (wanted != nil && !wanted.boolValue)) {
+        return NO;
+    }
+    NSSet<NSString *> *hosts = [self blockedHosts];
+    NSString *rest = host.lowercaseString;
+    while (rest.length > 0) {
+        if ([hosts containsObject:rest]) {
+            return YES;
+        }
+        NSRange dot = [rest rangeOfString:@"."];
+        rest = dot.location == NSNotFound ? @"" : [rest substringFromIndex:NSMaxRange(dot)];
+    }
+    return NO;
+}
+
 - (void)prepareRuleListIfNeeded {
     if (self.compilationAttempted) {
         return;

@@ -252,3 +252,7 @@
 "Username" = "Benutzername";
 "Password" = "Passwort";
 "This file cannot be opened on Apple TV" = "Diese Datei kann auf dem Apple TV nicht geöffnet werden";
+"Sites With Video Switched Off" = "Seiten mit ausgeschaltetem Video";
+"None. A site is added here when its video stops the page." = "Keine. Eine Seite kommt hierher, wenn ihr Video die Seite stoppt.";
+"Repair Pictures That Fail (WebP)" = "Fehlende Bilder reparieren (WebP)";
+"This video cannot be played" = "Dieses Video kann nicht abgespielt werden";

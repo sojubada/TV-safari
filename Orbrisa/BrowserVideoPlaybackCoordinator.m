@@ -11,6 +11,36 @@
 static NSString * const kUserAgentDefaultsKey = @"UserAgent";
 static BOOL const kBrowserYouTubeNativeExtractionEnabled = YES;
 
+/// Reads the head of an answer and stops there, so a server that ignores the asked range does not send a whole film.
+@interface BrowserVideoFileCheck : NSObject <NSURLSessionDataDelegate>
+@property (nonatomic, copy, nullable) void (^answerHandler)(NSURLResponse *_Nullable response, NSError *_Nullable error);
+@end
+
+@implementation BrowserVideoFileCheck
+
+- (void)answerWithResponse:(NSURLResponse *)response error:(NSError *)error {
+    void (^handler)(NSURLResponse *, NSError *) = self.answerHandler;
+    self.answerHandler = nil;
+    if (handler != nil) {
+        handler(response, error);
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+    (void)session;
+    (void)dataTask;
+    completionHandler(NSURLSessionResponseCancel);
+    [self answerWithResponse:response error:nil];
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    (void)session;
+    (void)task;
+    [self answerWithResponse:nil error:error];
+}
+
+@end
+
 @interface BrowserVideoPlaybackCoordinator ()
 
 @property (nonatomic, weak) id<BrowserVideoPlaybackCoordinatorHost> host;
@@ -434,11 +464,80 @@ static NSString * const kBrowserYouTubePageFallbackUserAgent =
 
     [self.host.browserWebView pauseAllMediaPlayback];
 
+    // Playlists go through the app's own loader; everything else AVPlayer fetches itself, and it throws, taking
+    // the app down, when a server answers without saying what the file is (site survey: vimeo.com).
+    if ([URL.absoluteString.lowercaseString containsString:@"m3u8"] || ![@[@"http", @"https"] containsObject:URL.scheme.lowercaseString ?: @""]) {
+        [self openNativeVideoPlayerForURL:URL title:title requestHeaders:requestHeaders cookies:cookies startTime:self.pendingStartTime alternatives:self.pendingAlternatives];
+        return;
+    }
+    // Kept for the moment the answer comes: the caller clears both as soon as this returns.
+    NSTimeInterval startTime = self.pendingStartTime;
+    NSArray<NSDictionary<NSString *, NSString *> *> *alternatives = self.pendingAlternatives;
+    NSUInteger generation = self.playbackGeneration;
+    __weak typeof(self) weakChecker = self;
+    [self checkVideoFileAtURL:URL requestHeaders:requestHeaders cookies:cookies completion:^(BOOL playable) {
+        if (weakChecker == nil || weakChecker.playbackGeneration != generation) {
+            return;
+        }
+        if (playable) {
+            [weakChecker openNativeVideoPlayerForURL:URL title:title requestHeaders:requestHeaders cookies:cookies startTime:startTime alternatives:alternatives];
+            return;
+        }
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:BrowserLocalized(@"This video cannot be played")
+                                                                       message:URL.host
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [weakChecker.host browserPresentViewController:alert];
+    }];
+}
+
+/// Asks for the first two bytes and looks at the answer only. An answer that never comes counts as playable: the
+/// player has its own message for a server that is down.
+- (void)checkVideoFileAtURL:(NSURL *)URL
+             requestHeaders:(NSDictionary<NSString *, NSString *> *)requestHeaders
+                    cookies:(NSArray<NSHTTPCookie *> *)cookies
+                 completion:(void (^)(BOOL playable))completion {
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:URL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:6.0];
+    [requestHeaders enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSString *value, __unused BOOL *stop) {
+        [request setValue:value forHTTPHeaderField:name];
+    }];
+    NSString *cookieHeader = cookies.count > 0 ? [NSHTTPCookie requestHeaderFieldsWithCookies:cookies][@"Cookie"] : nil;
+    if (cookieHeader.length > 0) {
+        [request setValue:cookieHeader forHTTPHeaderField:@"Cookie"];
+    }
+    [request setValue:@"bytes=0-1" forHTTPHeaderField:@"Range"];
+    BrowserVideoFileCheck *check = [BrowserVideoFileCheck new];
+    check.answerHandler = ^(NSURLResponse *response, NSError *error) {
+        BOOL playable = YES;
+        NSString *detail = [NSString stringWithFormat:@"no answer code=%ld", (long)error.code];
+        if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
+            NSHTTPURLResponse *answer = (NSHTTPURLResponse *)response;
+            NSString *type = [answer valueForHTTPHeaderField:@"Content-Type"].lowercaseString ?: @"";
+            BOOL isPage = [type hasPrefix:@"text/html"] || [type hasPrefix:@"application/json"];
+            playable = (answer.statusCode < 400 || answer.statusCode == 416) && type.length > 0 && !isPage;
+            detail = [NSString stringWithFormat:@"status=%ld type=%@", (long)answer.statusCode, type.length > 0 ? type : @"none"];
+        }
+        BrowserDiagInfo(BrowserDiagCategoryMedia, @"file-check", nil, [NSString stringWithFormat:@"playable=%d %@ host=%@", playable, detail, URL.host ?: @"-"]);
+        completion(playable);
+    };
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration ephemeralSessionConfiguration]
+                                                          delegate:check
+                                                     delegateQueue:[NSOperationQueue mainQueue]];
+    [[session dataTaskWithRequest:request] resume];
+    [session finishTasksAndInvalidate];
+}
+
+- (void)openNativeVideoPlayerForURL:(NSURL *)URL
+                              title:(NSString *)title
+                     requestHeaders:(NSDictionary<NSString *, NSString *> *)requestHeaders
+                            cookies:(NSArray<NSHTTPCookie *> *)cookies
+                          startTime:(NSTimeInterval)startTime
+                       alternatives:(NSArray<NSDictionary<NSString *, NSString *> *> *)alternatives {
     BrowserNativeVideoPlayerViewController *playerViewController = [[BrowserNativeVideoPlayerViewController alloc] initWithURL:URL
                                                                                                                           title:title
                                                                                                                   requestHeaders:requestHeaders
                                                                                                                          cookies:cookies];
-    playerViewController.startTimeSeconds = self.pendingStartTime;
+    playerViewController.startTimeSeconds = startTime;
     // If the Apple TV player can't play it, the VLC player takes over automatically.
     __weak typeof(self) weakSelf = self;
     NSString *playerTitle = title;
@@ -446,8 +545,8 @@ static NSString * const kBrowserYouTubePageFallbackUserAgent =
     playerViewController.playWithVLCHandler = ^(NSURL *streamURL, NSTimeInterval currentTime) {
         [weakSelf presentVLCPlayerForURL:streamURL title:playerTitle requestHeaders:playerHeaders startTime:currentTime];
     };
-    playerViewController.alternativeStreams = self.pendingAlternatives;
-    if (self.pendingAlternatives != nil) {
+    playerViewController.alternativeStreams = alternatives;
+    if (alternatives != nil) {
         // Played one of the page's streams: if it was only the advert, fetch the real video afterwards.
         playerViewController.shortClipEndedHandler = ^(NSURL *streamURL) {
             [weakSelf continueAfterAdvertStream:streamURL];
