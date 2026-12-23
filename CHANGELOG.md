@@ -12,6 +12,11 @@ Fixes from a survey of 300 often-visited sites (visit, scroll, click) on the tvO
 - Stand-ins for `Notification`, `requestIdleCallback`, `navigator.serviceWorker` and `checkVisibility()`, so scripts that read them no longer stop.
 - `example.com` that has no address or only a certificate for `www` is tried once as `www.example.com`. Log: `www-retry`.
 
+- **Pop-ups on the page**: Back closes the pop-up on top first (its "do not show again" and close buttons, or hidden when it has none; never agree, buy, install or sign in) and only then leaves the page. Log: `page-popup`.
+- App-install layers and Google's sign-in bubble are hidden. New windows that lead to a blocked advert host are not opened.
+- Refuse Optional Cookies Automatically (off by default). After three message boxes a page's further boxes can be turned off.
+- Switches for these: Settings > Compatibility.
+
 ### Fixed
 - A load error was dropped without a message whenever another page was still on screen; the message and the retry over http now come.
 - After a page death or a hang the address asked for is opened, not the page shown before it.

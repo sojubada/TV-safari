@@ -1,5 +1,6 @@
 #import "BrowserMenuCoordinator.h"
 #import "BrowserImageFallback.h"
+#import "BrowserPagePopups.h"
 #import "BrowserDiagnosticsLog.h"
 #import "BrowserLocalization.h"
 #import "BrowserLog.h"
@@ -1932,6 +1933,28 @@ static NSUInteger const kBrowserFontSizeMax = 200;
                                  changed:^(BOOL on) { BrowserWebView.autoAcceptCookies = on; }];
 }
 
+- (BrowserAdvancedMenuItem *)refuseCookiesMenuItem {
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Refuse Optional Cookies Automatically")
+                                   value:^BOOL{ return BrowserWebView.refusesOptionalCookies; }
+                                 changed:^(BOOL on) { BrowserWebView.refusesOptionalCookies = on; }];
+}
+
+- (BrowserAdvancedMenuItem *)backClosesPopupsMenuItem {
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Back Closes Pop-Ups on the Page First")
+                                   value:^BOOL{ return BrowserBackClosesPopupsWanted(); }
+                                 changed:^(BOOL on) { [[NSUserDefaults standardUserDefaults] setBool:on forKey:BrowserBackClosesPopupsDefaultsKey]; }];
+}
+
+- (BrowserAdvancedMenuItem *)hidePromptsMenuItem {
+    __weak typeof(self) weakSelf = self;
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Hide App and Google Sign-In Prompts")
+                                   value:^BOOL{ return BrowserHidePromptsWanted(); }
+                                 changed:^(BOOL on) {
+        [[NSUserDefaults standardUserDefaults] setBool:on forKey:BrowserHidePromptsDefaultsKey];
+        [weakSelf.host browserRecreateActiveWebViewPreservingCurrentURL];
+    }];
+}
+
 - (BrowserAdvancedMenuItem *)fullscreenVideoPlaybackToggleMenuItem {
     __weak typeof(self) weakSelf = self;
     return [self toggleMenuItemWithTitle:BrowserLocalized(@"Full Screen Player")
@@ -2143,7 +2166,10 @@ static NSUInteger const kBrowserFontSizeMax = 200;
         [BrowserAdvancedMenuSection sectionWithTitle:BrowserLocalized(@"Compatibility")
                                                items:@[
             [self userAgentModeMenuItem],
+            [self backClosesPopupsMenuItem],
+            [self hidePromptsMenuItem],
             [self autoAcceptCookiesMenuItem],
+            [self refuseCookiesMenuItem],
             [self contentBlockingToggleMenuItem],
             [self lightenHeavySitesToggleMenuItem],
             [self mobileFallbackHostsMenuItem],

@@ -183,6 +183,10 @@ static NSString * const kBrowserRuleListIdentifier = @"BrowserAdBlockRules-v2";
         return;
     }
     self.compilationAttempted = YES;
+    // Read now, in the background, so that a window opened by a page does not wait for it.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [self blockedHosts];
+    });
 
     Class storeClass = NSClassFromString(kBrowserContentRuleListStoreClassName);
     SEL defaultStoreSelector = NSSelectorFromString(@"defaultStore");

@@ -8,6 +8,7 @@
 
 #import <errno.h>
 #import "BrowserMenuCoordinator.h"
+#import "BrowserPagePopups.h"
 #import "BrowserLocalization.h"
 #import "BrowserLog.h"
 #import "BrowserDOMInteractionService.h"
@@ -2683,7 +2684,43 @@ static NSString * const kBrowserMouseHoverScript =
     return self.preferencesStore.tapToClickEnabled;
 }
 
+/// Back first closes a pop-up lying over the page; only a page without one is left. The page gets 1.5 s to
+/// answer, so Back also works on a page that hangs.
+- (void)closePagePopupOrElse:(void (^)(void))goBack {
+    BrowserWebView *webView = self.webview;
+    if (!BrowserBackClosesPopupsWanted() || webView.request == nil) {
+        goBack();
+        return;
+    }
+    __block BOOL answered = NO;
+    void (^finish)(NSString *) = ^(NSString *result) {
+        if (answered) {
+            return;
+        }
+        answered = YES;
+        if (result.length == 0 || [result isEqualToString:@"none"]) {
+            goBack();
+            return;
+        }
+        BrowserDiagInfo(BrowserDiagCategoryUI, @"page-popup", nil,
+                        [NSString stringWithFormat:@"closed=1 by=%@ host=%@", result, webView.request.URL.host ?: @"-"]);
+    };
+    [webView evaluateJavaScript:BrowserClosePopupScript() completion:^(NSString *result, __unused NSError *error) {
+        finish(result);
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        finish(nil);
+    });
+}
+
 - (void)browserRemoteInputControllerGoBack {
+    __weak typeof(self) weakSelf = self;
+    [self closePagePopupOrElse:^{
+        [weakSelf goBackOrCloseTab];
+    }];
+}
+
+- (void)goBackOrCloseTab {
     if (self.webview.canGoBack) {
         [self.webview goBack];
     } else {
@@ -2755,11 +2792,21 @@ static NSString * const kBrowserMouseHoverScript =
         if (!presented.isBeingDismissed) {
             [presented dismissViewControllerAnimated:YES completion:nil];
         }
-    } else if (self.webview.canGoBack) {
-        [self.webview goBack];
-    } else if ([self handleBackWithNoHistory]) {
         return;
-    } else {
+    }
+    __weak typeof(self) weakSelf = self;
+    [self closePagePopupOrElse:^{
+        [weakSelf leavePageOrAskToExit];
+    }];
+}
+
+- (void)leavePageOrAskToExit {
+    if (self.presentedViewController != nil) {
+        return;
+    }
+    if (self.webview.canGoBack) {
+        [self.webview goBack];
+    } else if (![self handleBackWithNoHistory]) {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:BrowserLocalized(@"Exit App?")
                                                                        message:nil
                                                                 preferredStyle:UIAlertControllerStyleAlert];

@@ -256,3 +256,7 @@
 "None. A site is added here when its video stops the page." = "Keine. Eine Seite kommt hierher, wenn ihr Video die Seite stoppt.";
 "Repair Pictures That Fail (WebP)" = "Fehlende Bilder reparieren (WebP)";
 "This video cannot be played" = "Dieses Video kann nicht abgespielt werden";
+"Refuse Optional Cookies Automatically" = "Optionale Cookies automatisch ablehnen";
+"Back Closes Pop-Ups on the Page First" = "Zurück schließt zuerst Pop-ups der Seite";
+"Hide App and Google Sign-In Prompts" = "App- und Google-Anmeldehinweise ausblenden";
+"No More Messages From This Page" = "Keine Meldungen mehr von dieser Seite";

@@ -107,6 +107,8 @@ FOUNDATION_EXPORT NSString * const BrowserForceDarkPagesDidChangeNotification;
 + (void)applyAppearanceToWindows;
 /// Presses "accept all" on cookie banners automatically. On by default.
 @property (class, nonatomic) BOOL autoAcceptCookies;
+/// Presses "necessary only" / "reject all" on cookie banners instead; wins over autoAcceptCookies. Off by default.
+@property (class, nonatomic) BOOL refusesOptionalCookies;
 /// YES while the app is already waiting for an answer from a page (nested waits are skipped).
 + (BOOL)isWaitingForPage;
 /// Lets the run loop run for a moment while waiting for the page, without stacking up further waits.

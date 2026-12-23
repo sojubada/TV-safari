@@ -2,6 +2,7 @@
 #import "BrowserWebView.h"
 #import "BrowserContentBlockerController.h"
 #import "BrowserImageFallback.h"
+#import "BrowserPagePopups.h"
 #import "BrowserLog.h"
 
 #import <dlfcn.h>
@@ -678,6 +679,7 @@ static NSString *BrowserForceDarkScriptFunction(void) {
 
 // Opt-in since 1.3.0: accepting tracking cookies on the user's behalf is off by default.
 static NSString * const kBrowserAutoAcceptCookiesEnabledKey = @"BrowserAutoAcceptCookiesEnabled";
+static NSString * const kBrowserRefuseCookiesKey = @"RefuseOptionalCookies";
 
 // Looks for a cookie/consent banner for a few seconds and presses its "accept all" button.
 // Known consent tools first (Google, OneTrust, Didomi, Cookiebot, Usercentrics, ...), then buttons
@@ -938,6 +940,22 @@ static NSString *BrowserCookieAutoAcceptScript(void) {
     return script;
 }
 
+// The opposite choice: only what the site needs. Where a banner offers no refusal it is left for the viewer.
+static NSString *BrowserCookieRefuseScript(void) {
+    return
+        @"(function(){\n"
+        @"if(window.__tvCookieRefuse){return;}window.__tvCookieRefuse=true;\n"
+        @"var SELECTORS=['#onetrust-reject-all-handler','.ot-pc-refuse-all-handler','#CybotCookiebotDialogBodyButtonDecline','#CybotCookiebotDialogBodyLevelButtonLevelOptinDeclineAll','#didomi-notice-disagree-button','.didomi-continue-without-agreeing','.cky-btn-reject','#cookiescript_reject','[data-testid=\"uc-deny-all-button\"]','.fc-cta-do-not-consent','.cmpboxbtnno','.sp_choice_type_13','#truste-consent-required','.iubenda-cs-reject-btn'];\n"
+        @"var WORDS=/^(reject( all)?( cookies)?|decline( all)?|refuse( all)?|deny( all)?|(accept )?only (necessary|essential|required)( cookies)?|(necessary|essential|required) (cookies )?only|continue without (accepting|agreeing)|alle ablehnen|ablehnen|nur notwendige.*|tout refuser|refuser|continuer sans accepter|rechazar( todo)?|rifiuta( tutto)?|필수.{0,8}(만|허용)|(모두|전체) ?거부|거부|동의하지 않음)$/i;\n"
+        @"function shown(e){var r=e.getBoundingClientRect();return r.width>2&&r.height>2&&getComputedStyle(e).visibility!=='hidden';}\n"
+        @"function inBanner(e){for(var d=0;e&&d<8;d++,e=e.parentElement){if(/cookie|consent|gdpr|privacy|쿠키/i.test((e.id||'')+' '+(typeof e.className==='string'?e.className:'')+' '+(e.getAttribute('aria-label')||''))){return true;}}return false;}\n"
+        @"function press(){var i,e;for(i=0;i<SELECTORS.length;i++){e=document.querySelector(SELECTORS[i]);if(e&&shown(e)){e.click();return true;}}\n"
+        @" var all=document.querySelectorAll('button,[role=\"button\"],a.button,input[type=\"button\"]');\n"
+        @" for(i=0;i<all.length;i++){e=all[i];if(WORDS.test((e.innerText||e.value||'').trim().replace(/\\s+/g,' '))&&shown(e)&&inBanner(e)){e.click();return true;}}return false;}\n"
+        @"var n=0,timer=setInterval(function(){try{if(press()||++n>30){clearInterval(timer);}}catch(x){clearInterval(timer);}},500);\n"
+        @"})();";
+}
+
 static NSString *BrowserForceDarkScript(BOOL enabled) {
     return [NSString stringWithFormat:@"%@(%@);", BrowserForceDarkScriptFunction(), enabled ? @"true" : @"false"];
 }
@@ -1004,6 +1022,14 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
         ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, userScript);
     }
 
+    if (BrowserHidePromptsWanted()) {
+        id promptScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
+        promptScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(promptScript, userScriptInitializer, BrowserHidePromptsScript(), 0, YES);
+        if (promptScript != nil) {
+            ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, promptScript);
+        }
+    }
+
     // Before the site's own scripts, in every frame.
     id featuresScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
     featuresScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(featuresScript, userScriptInitializer, BrowserMissingFeaturesScript(), 0, NO);
@@ -1019,9 +1045,10 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     }
 
     // Cookie banners: at document end (1), in every frame, because many banners live in an iframe.
-    if ([[NSUserDefaults standardUserDefaults] boolForKey:kBrowserAutoAcceptCookiesEnabledKey]) {
+    BOOL refusesCookies = [BrowserWebView refusesOptionalCookies];
+    if (refusesCookies || [[NSUserDefaults standardUserDefaults] boolForKey:kBrowserAutoAcceptCookiesEnabledKey]) {
         id cookieScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
-        cookieScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(cookieScript, userScriptInitializer, BrowserCookieAutoAcceptScript(), 1, NO);
+        cookieScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(cookieScript, userScriptInitializer, refusesCookies ? BrowserCookieRefuseScript() : BrowserCookieAutoAcceptScript(), 1, NO);
         if (cookieScript != nil) {
             ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, cookieScript);
         }
@@ -1072,6 +1099,9 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 @property (nonatomic, copy) NSString *zoomLimitHost;
 /// The process WebKit draws and plays media in, watched for a while after each page load.
 @property (nonatomic) pid_t mediaProcessIdentifier;
+/// Boxes this page has shown, and whether the viewer has had enough of them.
+@property (nonatomic) NSUInteger pageAlertCount;
+@property (nonatomic) BOOL pageAlertsSilenced;
 @property (nonatomic) NSUInteger mediaProcessChanges;
 
 @end
@@ -1550,6 +1580,14 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
             window.overrideUserInterfaceStyle = style;
         }
     }
+}
+
++ (BOOL)refusesOptionalCookies {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:kBrowserRefuseCookiesKey];
+}
+
++ (void)setRefusesOptionalCookies:(BOOL)refuses {
+    [[NSUserDefaults standardUserDefaults] setBool:refuses forKey:kBrowserRefuseCookiesKey];
 }
 
 + (BOOL)autoAcceptCookies {
@@ -2361,6 +2399,8 @@ static NSString * const kBrowserMeasureContentScript =
         self.zoomLimit = 0.0;
         self.zoomLimitHost = nil;
     }
+    self.pageAlertCount = 0;
+    self.pageAlertsSilenced = NO;
     self.mediaProcessChanges = 0;
     [self watchMediaProcessForGeneration:self.zoomGeneration secondsLeft:60];
     [self refreshCachedLayoutWidth];
@@ -2482,6 +2522,11 @@ windowFeatures:(id)windowFeatures {
     NSURLRequest *request = [self requestFromNavigationAction:navigationAction];
     NSInteger navigationType = [self navigationTypeFromNavigationAction:navigationAction];
 
+    if ([[BrowserContentBlockerController sharedController] blocksHost:request.URL.host]) {
+        BrowserDiagInfo(BrowserDiagCategoryLifecycle, @"popup-open", nil, [NSString stringWithFormat:@"made=0 advert host=%@", request.URL.host]);
+        return nil;
+    }
+
     // A real pop-up keeps window.opener: sign-in (Google, Kakao, Apple) and payment windows send their result
     // back to the page that opened them. Before, the address went to an unrelated new tab and the link was lost.
     if (configuration != nil && [self.delegate respondsToSelector:@selector(webView:createPopupWebViewWithConfiguration:request:)]) {
@@ -2541,7 +2586,12 @@ windowFeatures:(id)windowFeatures {
         done = YES;
         if (completionHandler) { completionHandler(); }
     };
-    BrowserDiagInfo(BrowserDiagCategoryUI, @"js-alert", nil, [NSString stringWithFormat:@"len=%lu", (unsigned long)message.length]);
+    BrowserDiagInfo(BrowserDiagCategoryUI, @"js-alert", nil, [NSString stringWithFormat:@"len=%lu silenced=%d", (unsigned long)message.length, self.pageAlertsSilenced]);
+    if (self.pageAlertsSilenced) {
+        finish();
+        return;
+    }
+    self.pageAlertCount += 1;
     UIViewController *presenter = [self browserPresentingViewController];
     if (presenter == nil) {
         finish();
@@ -2549,6 +2599,13 @@ windowFeatures:(id)windowFeatures {
     }
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil message:message ?: @"" preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"OK") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) { finish(); }]];
+    if (self.pageAlertCount > 3) {
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"No More Messages From This Page") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            weakSelf.pageAlertsSilenced = YES;
+            finish();
+        }]];
+    }
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 
