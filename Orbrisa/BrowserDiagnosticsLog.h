@@ -48,6 +48,10 @@ FOUNDATION_EXPORT NSString *BrowserDiagCurrentTrace(void);
 - (void)logEvent:(NSString *)event detail:(nullable NSString *)detail;
 
 /// Starts a new session's section, naming the app version.
+/// The last 50 events that explain a failure (loads, process changes, deaths, memory warnings), kept apart so that
+/// a talkative page cannot push them out of the log. The events in question are also noted from logEvent:.
+- (void)noteKeyEvent:(NSString *)event detail:(nullable NSString *)detail;
+
 - (void)logSessionStart;
 
 /// Written before returning, on the calling thread. For the moments when the

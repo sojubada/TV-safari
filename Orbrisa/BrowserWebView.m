@@ -2,6 +2,7 @@
 #import "BrowserWebView.h"
 #import "BrowserContentBlockerController.h"
 #import "BrowserImageFallback.h"
+#import "BrowserMediaGate.h"
 #import "BrowserPagePopups.h"
 #import "BrowserLog.h"
 
@@ -1036,6 +1037,14 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     }
 
     // Video stream capture: at document start (0), in every frame, so players in iframes are seen too.
+    if (BrowserMediaGateWanted()) {
+        id gateScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
+        gateScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(gateScript, userScriptInitializer, BrowserMediaGateScript(), 0, NO);
+        if (gateScript != nil) {
+            ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, gateScript);
+        }
+    }
+
     id mediaScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
     mediaScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(mediaScript, userScriptInitializer, BrowserMediaCaptureScript(), 0, NO);
     if (mediaScript != nil) {
@@ -1101,6 +1110,17 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 @property (nonatomic) NSUInteger pageAlertCount;
 @property (nonatomic) BOOL pageAlertsSilenced;
 @property (nonatomic) NSUInteger mediaProcessChanges;
+/// The newest load until it is shown, and the load of the page on show. WebKit names each load with an object, so
+/// the cancelled end of an older one can be told from the failure of the newest.
+@property (nullable, nonatomic, strong) id pendingNavigation;
+@property (nullable, nonatomic, strong) id committedNavigation;
+@property (nonatomic, readwrite) NSUInteger navigationNumber;
+@property (nonatomic) NSUInteger failureCount;
+@property (nonatomic) CFTimeInterval lastUserClickTime;
+@property (nonatomic) CFTimeInterval lastCommitTime;
+/// Goes up with every way of leaving a page, so that a watch on an older Back stops.
+@property (nonatomic) NSUInteger leaveCount;
+@property (nonatomic) NSInteger loggedWebProcessIdentifier;
 
 @end
 
@@ -1757,7 +1777,7 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
         if ([self.delegate respondsToSelector:@selector(webView:didRequestLoadOfURL:)]) {
             [self.delegate webView:self didRequestLoadOfURL:request.URL];
         }
-        ((id (*)(id, SEL, id, BOOL))objc_msgSend)(self.runtimeWebView, selector, history, YES);
+        [self beginNavigation:((id (*)(id, SEL, id, BOOL))objc_msgSend)(self.runtimeWebView, selector, history, YES)];
         return;
     }
     [self loadRequest:request];
@@ -1777,8 +1797,26 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     }
     SEL selector = NSSelectorFromString(@"loadRequest:");
     if ([self.runtimeWebView respondsToSelector:selector]) {
-        ((id (*)(id, SEL, id))objc_msgSend)(self.runtimeWebView, selector, request);
+        [self beginNavigation:((id (*)(id, SEL, id))objc_msgSend)(self.runtimeWebView, selector, request)];
     }
+}
+
+- (void)beginNavigation:(id)navigation {
+    self.leaveCount += 1;
+    if (navigation == nil || navigation == self.pendingNavigation) {
+        return;
+    }
+    self.pendingNavigation = navigation;
+    self.navigationNumber += 1;
+}
+
+- (BOOL)hasPendingNavigation {
+    return self.pendingNavigation != nil;
+}
+
+- (NSInteger)webProcessIdentifier {
+    SEL selector = NSSelectorFromString(@"_webProcessIdentifier");
+    return [self.runtimeWebView respondsToSelector:selector] ? ((pid_t (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector) : -1;
 }
 
 - (void)stopLoading {
@@ -1787,11 +1825,6 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
         ((void (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
     }
     self.loading = NO;
-}
-
-- (BOOL)isEngineLoading {
-    SEL selector = NSSelectorFromString(@"isLoading");
-    return [self.runtimeWebView respondsToSelector:selector] ? ((BOOL (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector) : self.loading;
 }
 
 - (void)loadHTMLString:(NSString *)html {
@@ -1805,6 +1838,7 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
 }
 
 - (void)reload {
+    self.leaveCount += 1;
     SEL selector = NSSelectorFromString(@"reload");
     if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
         ((void (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
@@ -1818,7 +1852,108 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     }
 }
 
+#pragma mark Back
+
+- (NSArray *)earlierPages {
+    id list = BrowserObjectResultForGetter(self.runtimeWebView, @"backForwardList");
+    id items = BrowserObjectResultForGetter(list, @"backList");
+    return [items isKindOfClass:[NSArray class]] ? items : @[];
+}
+
+static NSURL *BrowserHistoryItemURL(id item) {
+    id URL = BrowserObjectResultForGetter(item, @"URL");
+    return [URL isKindOfClass:[NSURL class]] ? URL : nil;
+}
+
+static NSString *BrowserPagePlace(NSURL *URL) {
+    return [NSString stringWithFormat:@"%@%@", URL.host.lowercaseString ?: @"", URL.path.length > 1 ? URL.path : @""];
+}
+
+- (void)goToHistoryItem:(id)item {
+    SEL selector = NSSelectorFromString(@"goToBackForwardListItem:");
+    if (item != nil && [self.runtimeWebView respondsToSelector:selector]) {
+        [self beginNavigation:((id (*)(id, SEL, id))objc_msgSend)(self.runtimeWebView, selector, item)];
+    }
+}
+
+- (void)goBackPastBounces:(void (^)(void))noEarlierPage {
+    id previous = [self earlierPages].lastObject;
+    if (previous == nil) {
+        noEarlierPage();
+        return;
+    }
+    NSURL *left = [self currentURL];
+    // WebKit's own Back passes over entries a script made without the viewer's doing, together with the page that
+    // made them. A click of the remote reaches the page as a script too, and Back then left the site altogether
+    // (survey: peacocktv.com). After a click the entry right before is the right one.
+    if (self.lastUserClickTime > self.lastCommitTime) {
+        [self goToHistoryItem:previous];
+    } else {
+        [self goBack];
+        self.leaveCount += 1;
+    }
+    NSURL *target = BrowserHistoryItemURL(previous);
+    if (![BrowserPagePlace(target) isEqualToString:BrowserPagePlace(left)]) {
+        [self watchBounceTo:left from:target arrivedAt:0.0 startedAt:CACurrentMediaTime() failures:self.failureCount leave:self.leaveCount noEarlierPage:noEarlierPage];
+    }
+}
+
+// Some pages send the viewer on by themselves the moment they are shown, back to the page just left.
+- (void)watchBounceTo:(NSURL *)left
+                 from:(NSURL *)target
+            arrivedAt:(CFTimeInterval)arrivedAt
+            startedAt:(CFTimeInterval)startedAt
+             failures:(NSUInteger)failures
+                leave:(NSUInteger)leave
+        noEarlierPage:(void (^)(void))noEarlierPage {
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        CFTimeInterval now = CACurrentMediaTime();
+        if (self == nil || self.leaveCount != leave || self.lastUserClickTime > startedAt || self.failureCount != failures || now - startedAt > 12.0) {
+            return;
+        }
+        CFTimeInterval arrived = arrivedAt;
+        if (self.pendingNavigation == nil) {
+            BOOL atLeftPage = [BrowserPagePlace([self currentURL]) isEqualToString:BrowserPagePlace(left)];
+            if (!atLeftPage) {
+                arrived = arrived > 0.0 ? arrived : now;
+                if (now - arrived > 1.5) {
+                    return;  // it stays
+                }
+            } else if (arrived > 0.0 || now - startedAt > 0.8) {
+                [self passBounceTo:left from:target noEarlierPage:noEarlierPage];
+                return;
+            }
+        }
+        [self watchBounceTo:left from:target arrivedAt:arrived startedAt:startedAt failures:failures leave:leave noEarlierPage:noEarlierPage];
+    });
+}
+
+- (void)passBounceTo:(NSURL *)left from:(NSURL *)target noEarlierPage:(void (^)(void))noEarlierPage {
+    NSArray *pages = [self earlierPages];
+    NSUInteger steps = 0;
+    for (id item in pages.reverseObjectEnumerator) {
+        steps += 1;
+        NSString *place = BrowserPagePlace(BrowserHistoryItemURL(item));
+        if ([place isEqualToString:BrowserPagePlace(left)] || [place isEqualToString:BrowserPagePlace(target)]) {
+            continue;
+        }
+        BrowserDiagInfo(BrowserDiagCategoryUI, @"back", nil, [NSString stringWithFormat:@"bounced=1 steps=%lu host=%@", (unsigned long)steps, target.host ?: @"-"]);
+        [self goToHistoryItem:item];
+        return;
+    }
+    BrowserDiagInfo(BrowserDiagCategoryUI, @"back", nil, [NSString stringWithFormat:@"bounced=1 steps=0 host=%@", target.host ?: @"-"]);
+    noEarlierPage();
+}
+
+- (void)noteUserClick {
+    self.lastUserClickTime = CACurrentMediaTime();
+    [self evaluateJavaScript:@"window.__tvClick&&window.__tvClick();1" completion:nil];
+}
+
 - (void)goForward {
+    self.leaveCount += 1;
     SEL selector = NSSelectorFromString(@"goForward");
     if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
         ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
@@ -1885,6 +2020,23 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     }
     id configuration = ((id (*)(id, SEL))objc_msgSend)(webViewObject, configurationSelector);
     BrowserConfigurePrivateMediaPreferencesWanted(configuration, allowed && BrowserMediaPlaybackWanted());
+}
+
+- (void)setContentBlockingAllowed:(BOOL)allowed {
+    if (allowed == self.contentRuleListInstalled) {
+        return;
+    }
+    id configuration = BrowserObjectResultForGetter(self.runtimeWebView, @"configuration");
+    if (allowed) {
+        self.contentRuleListInstalled = BrowserInstallContentRuleList(configuration);
+        return;
+    }
+    id controller = BrowserObjectResultForGetter(configuration, @"userContentController");
+    SEL removeSelector = NSSelectorFromString(@"removeAllContentRuleLists");
+    if ([controller respondsToSelector:removeSelector]) {
+        ((void (*)(id, SEL))objc_msgSend)(controller, removeSelector);
+        self.contentRuleListInstalled = NO;
+    }
 }
 
 // The engine of tvOS 16.4 to 16.6 aborts on color-mix() with currentcolor in ::placeholder and in gradients
@@ -2420,6 +2572,7 @@ static NSString * const kBrowserMeasureContentScript =
     if (identifier > 0) {
         if (self.mediaProcessIdentifier > 0 && identifier != self.mediaProcessIdentifier) {
             self.mediaProcessChanges += 1;
+            [[BrowserDiagnosticsLog sharedLog] noteKeyEvent:@"media-pid" detail:[NSString stringWithFormat:@"nav=%lu %d -> %d", (unsigned long)self.navigationNumber, self.mediaProcessIdentifier, identifier]];
         }
         self.mediaProcessIdentifier = identifier;
     }
@@ -2437,6 +2590,10 @@ static NSString * const kBrowserMeasureContentScript =
 }
 
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation {
+    if (navigation != nil && navigation != self.pendingNavigation) {
+        self.pendingNavigation = navigation;  // the page's own doing: a link, a form, a script
+        self.navigationNumber += 1;
+    }
     self.loading = YES;
     if ([self.delegate respondsToSelector:@selector(webViewDidStartLoad:)]) {
         [self.delegate webViewDidStartLoad:self];
@@ -2445,7 +2602,15 @@ static NSString * const kBrowserMeasureContentScript =
 
 - (void)webView:(id)webView didCommitNavigation:(id)navigation {
     (void)webView;
-    (void)navigation;
+    if (navigation == self.pendingNavigation) {
+        self.pendingNavigation = nil;
+    }
+    self.committedNavigation = navigation;
+    self.lastCommitTime = CACurrentMediaTime();
+    NSInteger process = self.webProcessIdentifier;
+    [[BrowserDiagnosticsLog sharedLog] noteKeyEvent:@"commit" detail:[NSString stringWithFormat:@"nav=%lu web=%ld%@", (unsigned long)self.navigationNumber, (long)process,
+        self.loggedWebProcessIdentifier > 0 && process != self.loggedWebProcessIdentifier ? @" (new process)" : @""]];
+    self.loggedWebProcessIdentifier = process;
     self.zoomGeneration += 1;
     NSString *host = [self currentURL].host;
     if (self.zoomLimit > 0.0 && ![host isEqualToString:self.zoomLimitHost]) {
@@ -2477,18 +2642,26 @@ static NSString * const kBrowserMeasureContentScript =
     }
 }
 
-- (void)webView:(id)webView didFailNavigation:(id)navigation withError:(NSError *)error {
-    self.loading = NO;
-    if ([self.delegate respondsToSelector:@selector(webView:didFailLoadWithError:)]) {
-        [self.delegate webView:self didFailLoadWithError:error];
+- (void)reportFailure:(NSError *)error isCurrent:(BOOL)isCurrent {
+    if (isCurrent) {
+        self.loading = NO;
+        self.failureCount += 1;
+    }
+    if ([self.delegate respondsToSelector:@selector(webView:didFailLoadWithError:isCurrent:)]) {
+        [self.delegate webView:self didFailLoadWithError:error isCurrent:isCurrent];
     }
 }
 
+- (void)webView:(id)webView didFailNavigation:(id)navigation withError:(NSError *)error {
+    [self reportFailure:error isCurrent:self.pendingNavigation == nil && (navigation == nil || navigation == self.committedNavigation)];
+}
+
 - (void)webView:(id)webView didFailProvisionalNavigation:(id)navigation withError:(NSError *)error {
-    self.loading = NO;
-    if ([self.delegate respondsToSelector:@selector(webView:didFailLoadWithError:)]) {
-        [self.delegate webView:self didFailLoadWithError:error];
+    BOOL isCurrent = navigation == nil || self.pendingNavigation == nil || navigation == self.pendingNavigation;
+    if (isCurrent) {
+        self.pendingNavigation = nil;
     }
+    [self reportFailure:error isCurrent:isCurrent];
 }
 
 - (void)webViewWebContentProcessDidTerminate:(id)webView {

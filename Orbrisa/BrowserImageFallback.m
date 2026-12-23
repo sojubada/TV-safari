@@ -15,6 +15,8 @@ NSString * const BrowserImageFallbackEnabledDefaultsKey = @"ImageFallbackEnabled
 static NSString * const kHandlerName = @"tvImage";
 static const NSUInteger kMaxImageBytes = 12 * 1024 * 1024;
 static const int kMaxImageSide = 1920;
+// Asked for without WebP and AVIF, most picture servers send the JPEG or PNG they keep for older browsers.
+static NSString * const kAcceptWithoutWebP = @"image/jpeg,image/png,image/gif,*/*;q=0.8";
 
 BOOL BrowserImageFallbackWanted(void) {
     NSNumber *value = [[NSUserDefaults standardUserDefaults] objectForKey:BrowserImageFallbackEnabledDefaultsKey];
@@ -27,15 +29,22 @@ BOOL BrowserImageFallbackWanted(void) {
 static NSString * const kImageFallbackScript =
     @"(function(){try{\n"
     "if(window.__tvImage){return;}window.__tvImage=1;\n"
-    "var busy=0,queue=[],count=0,passing=false,tried=new WeakMap();\n"
+    "var busy=0,queue=[],count=0,passing=false,tried=new WeakMap(),spare=new WeakMap();\n"
     "function address(i){return i.currentSrc||i.src||'';}\n"
     "function giveUp(i){passing=true;try{i.dispatchEvent(new Event('error'));}catch(e){}passing=false;}\n"
     "function dropSources(i,all){var p=i.parentElement,n=0;if(!p||p.tagName!=='PICTURE'){return 0;}\n"
     " [].slice.call(p.querySelectorAll('source')).forEach(function(s){if(all||/webp|avif|jxl/i.test(s.type||'')){s.remove();n++;}});return n;}\n"
+    // A large picture goes in as a blob: a data: address of it would stay in the page as a string of megabytes.
+    // Where the site's rules allow data: but not blob:, the data: address is still there to fall back on.
+    "function place(i,d){dropSources(i,true);i.removeAttribute('srcset');\n"
+    " if(d.length>60000){try{var c=d.indexOf(','),b=atob(d.slice(c+1)),a=new Uint8Array(b.length);\n"
+    "  for(var k=0;k<b.length;k++){a[k]=b.charCodeAt(k);}\n"
+    "  var o=URL.createObjectURL(new Blob([a],{type:d.slice(5,d.indexOf(';'))}));spare.set(i,{o:o,d:d});i.src=o;return;}catch(e){}}\n"
+    " i.src=d;}\n"
     "function next(){while(busy<3&&queue.length){run(queue.shift());}}\n"
     "function run(job){var i=job.i,u=job.u;busy++;\n"
     " window.webkit.messageHandlers.tvImage.postMessage({u:u,p:location.href}).then(function(d){busy--;\n"
-    "  if(address(i)===u){if(d){dropSources(i,true);i.removeAttribute('srcset');i.src=d;}else{giveUp(i);}}next();},\n"
+    "  if(address(i)===u){if(d){place(i,d);}else{giveUp(i);}}next();},\n"
     " function(){busy--;if(address(i)===u){giveUp(i);}next();});}\n"
     "function fix(i){var u=address(i);\n"
     " if(!/^https?:/.test(u)||tried.get(i)===u||count>=200){return false;}\n"
@@ -46,7 +55,9 @@ static NSString * const kImageFallbackScript =
     " count++;queue.push({i:i,u:u});next();return true;}\n"
     "window.addEventListener('error',function(e){var t=e.target;\n"
     " if(passing||!t||t.tagName!=='IMG'){return;}\n"
+    " var s=spare.get(t);if(s&&t.src===s.o){spare.delete(t);e.stopImmediatePropagation();t.src=s.d;return;}\n"
     " if(fix(t)){e.stopImmediatePropagation();}},true);\n"
+    "window.addEventListener('load',function(e){if(e.target&&e.target.tagName==='IMG'){spare.delete(e.target);}},true);\n"
     // Pictures made by a script fail before they are in the page, where no listener sees it.
     "function scan(){[].slice.call(document.images).forEach(function(i){if(i.complete&&i.naturalWidth===0&&address(i)){fix(i);}});}\n"
     "window.addEventListener('load',function(){[0,2000,6000].forEach(function(t){setTimeout(scan,t);});});\n"
@@ -117,7 +128,14 @@ static UIImage *BrowserDecodeWebP(NSData *data, BOOL *alphaOut) {
 /// A data: address of a picture the page can show, or nil when the bytes are not a WebP picture.
 static NSString *BrowserDataAddressForImage(NSData *data) {
     const uint8_t *bytes = data.bytes;
-    if (data.length < 16 || memcmp(bytes, "RIFF", 4) != 0 || memcmp(bytes + 8, "WEBP", 4) != 0) {
+    if (data.length < 16) {
+        return nil;
+    }
+    NSString *plainType = memcmp(bytes, "\xFF\xD8\xFF", 3) == 0 ? @"jpeg" : (memcmp(bytes, "\x89PNG", 4) == 0 ? @"png" : (memcmp(bytes, "GIF8", 4) == 0 ? @"gif" : nil));
+    if (plainType != nil) {
+        return [NSString stringWithFormat:@"data:image/%@;base64,%@", plainType, [data base64EncodedStringWithOptions:0]];
+    }
+    if ( memcmp(bytes, "RIFF", 4) != 0 || memcmp(bytes + 8, "WEBP", 4) != 0) {
         return nil;
     }
     BOOL alpha = NO;
@@ -125,7 +143,7 @@ static NSString *BrowserDataAddressForImage(NSData *data) {
     if (image == nil) {
         return nil;
     }
-    NSData *encoded = alpha ? UIImagePNGRepresentation(image) : UIImageJPEGRepresentation(image, 0.9);
+    NSData *encoded = alpha ? UIImagePNGRepresentation(image) : UIImageJPEGRepresentation(image, 0.85);
     if (encoded.length == 0) {
         return nil;
     }
@@ -202,7 +220,7 @@ static NSString *BrowserDataAddressForImage(NSData *data) {
         return;
     }
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:URL];
-    [request setValue:@"image/webp,image/*;q=0.8,*/*;q=0.5" forHTTPHeaderField:@"Accept"];
+    [request setValue:kAcceptWithoutWebP forHTTPHeaderField:@"Accept"];
     [request setValue:[BrowserPreferencesStore desktopUserAgent] forHTTPHeaderField:@"User-Agent"];
     NSURL *pageURL = [page isKindOfClass:[NSString class]] ? [NSURL URLWithString:page] : nil;
     if (pageURL.host.length > 0 && !([pageURL.scheme isEqualToString:@"https"] && [URL.scheme isEqualToString:@"http"])) {

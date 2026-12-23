@@ -2,6 +2,11 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// Kinds of site exceptions.
+FOUNDATION_EXPORT NSString * const BrowserSiteExceptionMediaOff;     // pages without in-page video
+FOUNDATION_EXPORT NSString * const BrowserSiteExceptionColorMixOff;  // without color-mix(), which aborts this engine
+FOUNDATION_EXPORT NSString * const BrowserSiteExceptionAdsAllowed;   // without the ad blocker
+
 @interface BrowserPreferencesStore : NSObject
 
 + (NSString *)desktopUserAgent;
@@ -35,17 +40,19 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)clearMobileFallbackHosts;
 - (BOOL)isBuiltInPhonePageHost:(NSString *)host;
 
-/// Sites whose media took the page down: their pages are made without in-page video from then on. The app's own
-/// player still plays what it finds there. Matched by exact host, "www." aside, so one part of a portal does
-/// not switch off the rest.
-@property (nonatomic, readonly) NSArray<NSString *> *mediaOffHosts;
+/// What single sites are opened without, kept in one list. Matched by exact host, "www." aside, so one part of a
+/// portal does not change the rest. What the app has learned by itself (video, color-mix) holds for the version
+/// that learned it: a new version tries again. What the viewer chose stays.
+- (BOOL)hasSiteException:(NSString *)kind forHost:(nullable NSString *)host;
+- (void)addSiteException:(NSString *)kind forHost:(nullable NSString *)host;
+- (void)removeSiteException:(NSString *)kind forHost:(nullable NSString *)host;
+/// Everything remembered about one site, its phone page included.
+- (void)resetSite:(nullable NSString *)host;
+- (void)clearSiteExceptions;
+/// Host and kinds of every exception in force, sorted by host.
+- (NSDictionary<NSString *, NSArray<NSString *> *> *)siteExceptions;
 - (BOOL)isMediaOffHost:(nullable NSString *)host;
-- (void)addMediaOffHost:(nullable NSString *)host;
-- (void)removeMediaOffHost:(nullable NSString *)host;
-- (void)clearMediaOffHosts;
-// Hosts whose pages died with their media already off: opened without color-mix(), which aborts this engine.
 - (BOOL)isColorMixOffHost:(nullable NSString *)host;
-- (void)addColorMixOffHost:(nullable NSString *)host;
 
 - (void)ensureUserAgentConsistency;
 

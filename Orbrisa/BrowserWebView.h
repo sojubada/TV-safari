@@ -10,7 +10,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)webViewDidStartLoad:(id _Nonnull)webView;
 - (void)webViewDidCommitNavigation:(id _Nonnull)webView;
 - (void)webViewDidFinishLoad:(id _Nonnull)webView;
-- (void)webView:(id _Nonnull)webView didFailLoadWithError:(NSError * _Nonnull)error;
+/// `isCurrent` is NO when the load that failed is not the newest one: a later address has already been asked for.
+- (void)webView:(id _Nonnull)webView didFailLoadWithError:(NSError * _Nonnull)error isCurrent:(BOOL)isCurrent;
 /// A load was asked for. Sent before WebKit is, so a watchdog can start even
 /// when the page process never answers (it then never sends DidStartLoad).
 - (void)webView:(id _Nonnull)webView didRequestLoadOfURL:(NSURL * _Nullable)URL;
@@ -84,8 +85,6 @@ FOUNDATION_EXPORT NSString * const BrowserForceDarkPagesDidChangeNotification;
 // The pages behind and ahead of the shown one, to hand to the web view that takes this one's place. nil when there are none.
 - (id _Nullable)pageHistory;
 - (void)loadRequest:(NSURLRequest * _Nullable)request afterPageHistory:(id _Nullable)history;
-/// What WebKit itself says. `loading` turns NO as soon as one load fails, even when the next has begun.
-@property (nonatomic, readonly, getter=isEngineLoading) BOOL engineLoading;
 /// Cancels whatever is loading.
 - (void)stopLoading;
 /// Shows a page made in the app (the diagnostic log).
@@ -94,6 +93,17 @@ FOUNDATION_EXPORT NSString * const BrowserForceDarkPagesDidChangeNotification;
 @property (nonatomic, readonly) NSUInteger webContentTerminationCount;
 - (void)reload;
 - (void)goBack;
+/// Back for the viewer. A page that sends the viewer straight back to where they came from is passed over;
+/// `noEarlierPage` runs when nothing lies before it.
+- (void)goBackPastBounces:(void (^)(void))noEarlierPage;
+/// Call for every click of the viewer: videos may start, and Back knows the page was used.
+- (void)noteUserClick;
+/// A load has been asked for or has begun, and nothing of it is shown yet.
+@property (nonatomic, readonly) BOOL hasPendingNavigation;
+/// Counts the loads of this web view; in the log it ties the start, the end and the failure of one load together.
+@property (nonatomic, readonly) NSUInteger navigationNumber;
+/// 0 when there is no page process (or WebKit does not say: then -1).
+@property (nonatomic, readonly) NSInteger webProcessIdentifier;
 - (void)goForward;
 - (nullable NSString *)stringByEvaluatingJavaScriptFromString:(NSString * _Nonnull)script;
 - (NSString * _Nonnull)runtimeMediaPreferenceReport;
@@ -101,6 +111,8 @@ FOUNDATION_EXPORT NSString * const BrowserForceDarkPagesDidChangeNotification;
 - (void)pauseAllMediaPlayback;
 - (void)setPageMediaAllowed:(BOOL)allowed;
 - (void)setColorMixAllowed:(BOOL)allowed;
+/// Takes the ad blocker out of this web view, or puts it back, from the next load on.
+- (void)setContentBlockingAllowed:(BOOL)allowed;
 /// Dark mode for websites: light pages are shown dark. Saved across launches.
 @property (class, nonatomic) BOOL forceDarkPages;
 /// With dark mode on: 0 = automatic (follows the Apple TV), 1 = light, 2 = dark – for the pages and the app.

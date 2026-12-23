@@ -128,6 +128,7 @@ static NSString *const kBrowserDiagnosticsFileName = @"orbrisa-diag.log";
 @interface BrowserDiagnosticsLog ()
 @property (nonatomic, readwrite, copy, nullable) NSString *logFilePath;
 @property (nonatomic) dispatch_queue_t writeQueue;
+@property (nonatomic, nullable) NSMutableArray<NSString *> *keyEvents;  // on writeQueue only
 @property (nonatomic) NSDateFormatter *timestampFormatter;
 @end
 
@@ -462,7 +463,36 @@ static void BrowserHandleFatalSignal(int signalNumber) {
     [[self class] appendLine:line toPath:path];
 }
 
+static const NSUInteger kKeyEventCount = 50;
+
+- (NSString *)keyEventsPath {
+    return [[self.logFilePath stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"orbrisa-key.log"];
+}
+
+- (void)noteKeyEvent:(NSString *)event detail:(NSString *)detail {
+    if (self.logFilePath.length == 0) {
+        return;
+    }
+    NSString *line = [NSString stringWithFormat:@"%@  %@  %@", [self.timestampFormatter stringFromDate:[NSDate date]], event,
+                      detail.length > 0 ? [[self class] sanitizedDetail:detail] : @""];
+    dispatch_async(self.writeQueue, ^{
+        if (self.keyEvents == nil) {
+            // What the last run left is the point of it: the app may have been ended by the system.
+            NSString *stored = [NSString stringWithContentsOfFile:[self keyEventsPath] encoding:NSUTF8StringEncoding error:NULL];
+            self.keyEvents = stored.length > 0 ? [[stored componentsSeparatedByString:@"\n"] mutableCopy] : [NSMutableArray array];
+        }
+        [self.keyEvents addObject:line];
+        while (self.keyEvents.count > kKeyEventCount) {
+            [self.keyEvents removeObjectAtIndex:0];
+        }
+        [[self.keyEvents componentsJoinedByString:@"\n"] writeToFile:[self keyEventsPath] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    });
+}
+
 - (void)logEvent:(NSString *)event detail:(NSString *)detail {
+    if ([@[@"load", @"done", @"load-fail", @"stuck", @"stopped", @"CRASH", @"media-process", @"MEMORY-WARNING"] containsObject:event]) {
+        [self noteKeyEvent:event detail:detail];
+    }
     NSString *path = self.logFilePath;
     if (path.length == 0 || event.length == 0) {
         return;
@@ -534,6 +564,14 @@ static void BrowserHandleFatalSignal(int signalNumber) {
         : nil;
 
     NSMutableString *rows = [NSMutableString string];
+    NSString *keyEvents = [NSString stringWithContentsOfFile:[self keyEventsPath] encoding:NSUTF8StringEncoding error:NULL];
+    if (keyEvents.length > 0) {
+        [rows appendFormat:@"<div class=\"row launch\">핵심 기록 (최근 %lu건)</div>", (unsigned long)kKeyEventCount];
+        for (NSString *line in [[keyEvents componentsSeparatedByString:@"\n"] reverseObjectEnumerator]) {
+            [rows appendFormat:@"<div class=\"row\">%@</div>", [[self class] escapedHTML:line]];
+        }
+        [rows appendString:@"<div class=\"row launch\">전체 기록</div>"];
+    }
     if (contents.length > 0) {
         NSArray<NSString *> *lines = [contents componentsSeparatedByString:@"\n"];
         // Newest first: the thing that just went wrong is the thing being

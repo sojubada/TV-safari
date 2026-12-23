@@ -347,6 +347,7 @@ static UIColor *BrowserPageActionTextColor(void) {
 #pragma mark - Video: full screen or on the page
 
 - (NSString *)enterVideoFullscreenInWebView:(BrowserWebView *)webView {
+    [webView noteUserClick];  // the viewer has just asked for the video
     // Main page first; players inside embedded frames get the same request through a message
     // (the page script in every frame listens for it).
     return [webView stringByEvaluatingJavaScriptFromString:
@@ -608,6 +609,7 @@ static UIColor *BrowserPageActionTextColor(void) {
     if (CACurrentMediaTime() - self.videoChoiceAnsweredAt < 1.0) {
         return YES;
     }
+    [webView noteUserClick];
     if (!self.bypassVideoChoice) {
         // No question before the click any more: if this click starts a video, it is asked once while it plays.
         [self rememberPlayingVideosInWebView:webView];

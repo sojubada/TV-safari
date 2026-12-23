@@ -69,7 +69,9 @@ static NSUInteger const kMaximumHistoryCount = 100;
 
 - (NSURLRequest *)wwwRequestForFailedURL:(NSURL *)failedURL error:(NSError *)error {
     if (![error.domain isEqualToString:NSURLErrorDomain] ||
-        (error.code != NSURLErrorCannotFindHost && error.code != NSURLErrorServerCertificateUntrusted)) {
+        // An untrusted certificate counts too: many a bare domain only has the one of its www address, and that
+        // address is then checked in full like any other. No check is skipped.
+        ![@[@(NSURLErrorCannotFindHost), @(NSURLErrorCannotConnectToHost), @(NSURLErrorTimedOut), @(NSURLErrorServerCertificateUntrusted)] containsObject:@(error.code)]) {
         return nil;
     }
     NSURLComponents *components = failedURL != nil ? [NSURLComponents componentsWithURL:failedURL resolvingAgainstBaseURL:NO] : nil;

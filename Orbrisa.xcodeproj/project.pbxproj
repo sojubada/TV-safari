@@ -52,6 +52,7 @@
 		C0FFEE00A1B2C3D4E5F60013 /* libwebp in Frameworks */ = {isa = PBXBuildFile; productRef = C0FFEE00A1B2C3D4E5F60012 /* libwebp */; };
 		B1C0A0133E90000100A1B2C3 /* BrowserImageFallback.m in Sources */ = {isa = PBXBuildFile; fileRef = B1C0A0123E90000100A1B2C3 /* BrowserImageFallback.m */; };
 		B1C0A0233E90000100A1B2C3 /* BrowserPagePopups.m in Sources */ = {isa = PBXBuildFile; fileRef = B1C0A0223E90000100A1B2C3 /* BrowserPagePopups.m */; };
+		B1C0A0333E90000100A1B2C3 /* BrowserMediaGate.m in Sources */ = {isa = PBXBuildFile; fileRef = B1C0A0323E90000100A1B2C3 /* BrowserMediaGate.m */; };
 		C0FFEE00A1B2C3D4E5F60003 /* VLCKit in Frameworks */ = {isa = PBXBuildFile; productRef = C0FFEE00A1B2C3D4E5F60002 /* VLCKit */; };
 /* End PBXBuildFile section */
 
@@ -126,8 +127,10 @@
 		B1C0A0022E90000100A1B2C3 /* BrowserX1MouseController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserX1MouseController.m; sourceTree = "<group>"; };
 		B1C0A0123E90000100A1B2C3 /* BrowserImageFallback.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserImageFallback.m; sourceTree = "<group>"; };
 		B1C0A0223E90000100A1B2C3 /* BrowserPagePopups.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserPagePopups.m; sourceTree = "<group>"; };
+		B1C0A0323E90000100A1B2C3 /* BrowserMediaGate.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserMediaGate.m; sourceTree = "<group>"; };
 		B1C0A0113E90000100A1B2C3 /* BrowserImageFallback.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserImageFallback.h; sourceTree = "<group>"; };
 		B1C0A0213E90000100A1B2C3 /* BrowserPagePopups.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserPagePopups.h; sourceTree = "<group>"; };
+		B1C0A0313E90000100A1B2C3 /* BrowserMediaGate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserMediaGate.h; sourceTree = "<group>"; };
 		B1C0A0042E90000100A1B2C3 /* BrowserMouseModalNavigator.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BrowserMouseModalNavigator.h; sourceTree = "<group>"; };
 		B1C0A0052E90000100A1B2C3 /* BrowserMouseModalNavigator.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = BrowserMouseModalNavigator.m; sourceTree = "<group>"; };
 		ABE100000000000000000001 /* ContentProvider.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ContentProvider.h; sourceTree = "<group>"; };
@@ -237,8 +240,10 @@
 				B1C0A0022E90000100A1B2C3 /* BrowserX1MouseController.m */,
 				B1C0A0113E90000100A1B2C3 /* BrowserImageFallback.h */,
 				B1C0A0213E90000100A1B2C3 /* BrowserPagePopups.h */,
+				B1C0A0313E90000100A1B2C3 /* BrowserMediaGate.h */,
 				B1C0A0123E90000100A1B2C3 /* BrowserImageFallback.m */,
 				B1C0A0223E90000100A1B2C3 /* BrowserPagePopups.m */,
+				B1C0A0323E90000100A1B2C3 /* BrowserMediaGate.m */,
 				B1C0A0042E90000100A1B2C3 /* BrowserMouseModalNavigator.h */,
 				B1C0A0052E90000100A1B2C3 /* BrowserMouseModalNavigator.m */,
 				A1B49A8A2D700010001D58A1 /* BrowserTabCoordinator.h */,
@@ -550,6 +555,7 @@
 				B1C0A0032E90000100A1B2C3 /* BrowserX1MouseController.m in Sources */,
 				B1C0A0133E90000100A1B2C3 /* BrowserImageFallback.m in Sources */,
 				B1C0A0233E90000100A1B2C3 /* BrowserPagePopups.m in Sources */,
+				B1C0A0333E90000100A1B2C3 /* BrowserMediaGate.m in Sources */,
 				B1C0A0062E90000100A1B2C3 /* BrowserMouseModalNavigator.m in Sources */,
 				A1B49A8C2D700010001D58A1 /* BrowserTabCoordinator.m in Sources */,
 				A1B49A8F2D700020001D58A1 /* BrowserTabOverviewController.m in Sources */,

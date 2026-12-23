@@ -1,5 +1,6 @@
 #import "BrowserMenuCoordinator.h"
 #import "BrowserImageFallback.h"
+#import "BrowserMediaGate.h"
 #import "BrowserPagePopups.h"
 #import "BrowserDiagnosticsLog.h"
 #import "BrowserLocalization.h"
@@ -2019,23 +2020,76 @@ static NSUInteger const kBrowserFontSizeMax = 200;
     }];
 }
 
-- (BrowserAdvancedMenuItem *)mediaOffHostsMenuItem {
+- (NSString *)currentSiteHost {
+    return self.host.browserWebView.request.URL.host;
+}
+
+- (BrowserAdvancedMenuItem *)videosOnClickOnlyMenuItem {
     __weak typeof(self) weakSelf = self;
-    return [self advancedMenuItemWithTitle:BrowserLocalized(@"Sites With Video Switched Off")
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Start Videos Only When Clicked")
+                                   value:^BOOL{ return BrowserMediaGateWanted(); }
+                                 changed:^(BOOL on) {
+        [[NSUserDefaults standardUserDefaults] setBool:on forKey:BrowserMediaGateDefaultsKey];
+        BrowserDiagInfo(BrowserDiagCategoryMedia, @"videos-on-click", nil, on ? @"switch=1" : @"switch=0");
+        [weakSelf.host browserRecreateActiveWebViewPreservingCurrentURL];
+    }];
+}
+
+- (BrowserAdvancedMenuItem *)blockAdsOnThisSiteMenuItem {
+    __weak typeof(self) weakSelf = self;
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Block Ads on This Site")
+                                   value:^BOOL{ return ![weakSelf.preferencesStore hasSiteException:BrowserSiteExceptionAdsAllowed forHost:[weakSelf currentSiteHost]]; }
+                                 changed:^(BOOL on) {
+        NSString *host = [weakSelf currentSiteHost];
+        if (on) {
+            [weakSelf.preferencesStore removeSiteException:BrowserSiteExceptionAdsAllowed forHost:host];
+        } else {
+            [weakSelf.preferencesStore addSiteException:BrowserSiteExceptionAdsAllowed forHost:host];
+        }
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"site-ads", nil, [NSString stringWithFormat:@"blocked=%d host=%@", on, host ?: @"-"]);
+        [weakSelf.host browserRecreateActiveWebViewPreservingCurrentURL];
+    }];
+}
+
+- (BrowserAdvancedMenuItem *)resetThisSiteMenuItem {
+    __weak typeof(self) weakSelf = self;
+    return [self advancedMenuItemWithTitle:BrowserLocalized(@"Reset This Site's Exceptions")
                                      style:UIAlertActionStyleDefault
                                    handler:^{
-        NSArray<NSString *> *hosts = weakSelf.preferencesStore.mediaOffHosts;
-        NSString *message = hosts.count == 0
-            ? BrowserLocalized(@"None. A site is added here when its video stops the page.")
-            : [hosts componentsJoinedByString:@"\n"];
-        UIAlertController *alert = [weakSelf browserAlertControllerWithTitle:BrowserLocalized(@"Sites With Video Switched Off")
-                                                                     message:message];
-        if (hosts.count > 0) {
+        NSString *host = [weakSelf currentSiteHost];
+        [weakSelf.preferencesStore resetSite:host];
+        BrowserDiagInfo(BrowserDiagCategoryUI, @"site-reset", nil, [NSString stringWithFormat:@"left=%lu host=%@", (unsigned long)weakSelf.preferencesStore.siteExceptions.count, host ?: @"-"]);
+        [weakSelf.host browserRecreateActiveWebViewPreservingCurrentURL];
+    }];
+}
+
+- (BrowserAdvancedMenuItem *)siteExceptionsMenuItem {
+    __weak typeof(self) weakSelf = self;
+    return [self advancedMenuItemWithTitle:BrowserLocalized(@"Sites With Exceptions")
+                                     style:UIAlertActionStyleDefault
+                                   handler:^{
+        NSDictionary<NSString *, NSArray<NSString *> *> *sites = weakSelf.preferencesStore.siteExceptions;
+        NSDictionary<NSString *, NSString *> *names = @{BrowserSiteExceptionMediaOff: BrowserLocalized(@"video off"),
+                                                        BrowserSiteExceptionColorMixOff: BrowserLocalized(@"simpler colors"),
+                                                        BrowserSiteExceptionAdsAllowed: BrowserLocalized(@"ads allowed")};
+        NSMutableArray<NSString *> *lines = [NSMutableArray array];
+        for (NSString *host in [sites.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+            NSMutableArray<NSString *> *kinds = [NSMutableArray array];
+            for (NSString *kind in sites[host]) {
+                [kinds addObject:names[kind]];
+            }
+            [lines addObject:[NSString stringWithFormat:@"%@: %@", host, [kinds componentsJoinedByString:@", "]]];
+        }
+        NSString *message = lines.count == 0
+            ? BrowserLocalized(@"None. A site is added here when its video or its colors stop the page, or when you allow its ads.")
+            : [lines componentsJoinedByString:@"\n"];
+        UIAlertController *alert = [weakSelf browserAlertControllerWithTitle:BrowserLocalized(@"Sites With Exceptions") message:message];
+        if (lines.count > 0) {
             [alert addAction:[weakSelf browserActionWithTitle:BrowserLocalized(@"Clear the List")
                                                         style:UIAlertActionStyleDestructive
                                                       handler:^(__unused UIAlertAction *action) {
-                [weakSelf.preferencesStore clearMediaOffHosts];
-                BrowserDiagInfo(BrowserDiagCategoryMedia, @"media-off-site", nil, @"list cleared count=0");
+                [weakSelf.preferencesStore clearSiteExceptions];
+                BrowserDiagInfo(BrowserDiagCategoryUI, @"site-reset", nil, @"left=0 host=all");
             }]];
         }
         [alert addAction:[weakSelf browserCancelAction]];
@@ -2161,7 +2215,7 @@ static NSUInteger const kBrowserFontSizeMax = 200;
                                                items:@[
             [self fullscreenVideoPlaybackToggleMenuItem],
             [self webPageMediaToggleMenuItem],
-            [self mediaOffHostsMenuItem],
+            [self videosOnClickOnlyMenuItem],
         ]],
         [BrowserAdvancedMenuSection sectionWithTitle:BrowserLocalized(@"Compatibility")
                                                items:@[
@@ -2171,6 +2225,9 @@ static NSUInteger const kBrowserFontSizeMax = 200;
             [self autoAcceptCookiesMenuItem],
             [self refuseCookiesMenuItem],
             [self contentBlockingToggleMenuItem],
+            [self blockAdsOnThisSiteMenuItem],
+            [self resetThisSiteMenuItem],
+            [self siteExceptionsMenuItem],
             [self lightenHeavySitesToggleMenuItem],
             [self mobileFallbackHostsMenuItem],
             [self imageFallbackToggleMenuItem],
