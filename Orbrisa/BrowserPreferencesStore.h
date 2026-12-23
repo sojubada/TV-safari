@@ -43,6 +43,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)addMediaOffHost:(nullable NSString *)host;
 - (void)removeMediaOffHost:(nullable NSString *)host;
 - (void)clearMediaOffHosts;
+// Hosts whose pages died with their media already off: opened without color-mix(), which aborts this engine.
+- (BOOL)isColorMixOffHost:(nullable NSString *)host;
+- (void)addColorMixOffHost:(nullable NSString *)host;
 
 - (void)ensureUserAgentConsistency;
 

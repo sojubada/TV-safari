@@ -9,7 +9,7 @@ Fixes from a survey of 300 often-visited sites (visit, scroll, click) on the tvO
 ### Added
 - **Pictures the system cannot decode (WebP)**: a failed picture is loaded again by the app, decoded with libwebp and shown as PNG or JPEG. Adverts the blocker stops stay stopped. Switch: Settings > Compatibility > Repair Pictures That Fail (WebP). Log: `image-fallback`.
 - **Sites whose video stops the page**: after the first page death the in-page media of that one site is switched off, a notice says so, and the page opens again. List and reset: Settings > Video Playback > Sites With Video Switched Off. Log: `media-off-site`, `media-process`.
-- Stand-ins for `Notification`, `requestIdleCallback`, `navigator.serviceWorker` and `checkVisibility()`, so scripts that read them no longer stop.
+- Stand-ins for `Notification`, `requestIdleCallback` and `checkVisibility()`, so scripts that read them no longer stop.
 - `example.com` that has no address or only a certificate for `www`, or that never answers, is tried once as `www.example.com`. Log: `www-retry`.
 
 - **Pop-ups on the page**: Back closes the pop-up on top first (its "do not show again" and close buttons, or hidden when it has none; never agree, buy, install or sign in) and only then leaves the page. Log: `page-popup`.
@@ -19,6 +19,7 @@ Fixes from a survey of 300 often-visited sites (visit, scroll, click) on the tvO
 
 ### Fixed
 - A load error was dropped without a message whenever another page was still on screen; the message and the retry over http now come.
+- Sites whose style sheets abort the engine (`color-mix()` with `currentcolor`, tvOS 16.4 to 16.6; techradar.com, vercel.com) are opened again without that feature. Log: `color-mix-off`.
 - After a page death or a hang the address asked for is opened, not the page shown before it.
 - A page that died a few seconds after finishing was reloaded for ever; it now has to stay up 20 s to count as recovered.
 - The cancelled load of the previous page no longer switches off the watchdog of the next one, and a page process that stays silent is replaced after 8 s instead of 30 s.

@@ -961,12 +961,14 @@ static NSString *BrowserForceDarkScript(BOOL enabled) {
 }
 
 // Browser features many sites read without asking first. Missing, the read itself throws and takes the rest of
-// the site's script with it (site survey: Notification, requestIdleCallback, serviceWorker, checkVisibility).
+// the site's script with it (site survey: Notification, requestIdleCallback, checkVisibility).
 // Each answers "not allowed" or "nothing there", which sites handle; what the engine already has is left alone.
+// No stand-in for navigator.serviceWorker: sites that test for it then register one and wait, and koreanair.com and
+// zigzag.kr stayed empty.
 static NSString *BrowserMissingFeaturesScript(void) {
     return
         @"(function(){\n"
-        @"var w=window,n=navigator;\n"
+        @"var w=window;\n"
         @"function put(o,k,v){try{if(!(k in o)){Object.defineProperty(o,k,{value:v,writable:true,configurable:true});}}catch(e){}}\n"
         @"var N=function Notification(){};N.permission='denied';N.maxActions=0;\n"
         @"N.requestPermission=function(f){if(typeof f==='function'){setTimeout(function(){f('denied');},0);}return Promise.resolve('denied');};\n"
@@ -974,10 +976,6 @@ static NSString *BrowserMissingFeaturesScript(void) {
         @"put(w,'Notification',N);\n"
         @"put(w,'requestIdleCallback',function(f,o){var s=Date.now();return setTimeout(function(){f({didTimeout:false,timeRemaining:function(){return Math.max(0,50-(Date.now()-s));}});},1);});\n"
         @"put(w,'cancelIdleCallback',function(i){clearTimeout(i);});\n"
-        @"if(w.isSecureContext){put(n,'serviceWorker',{controller:null,ready:new Promise(function(){}),oncontrollerchange:null,onmessage:null,\n"
-        @" register:function(){return Promise.reject(new DOMException('Service workers are not available','NotSupportedError'));},\n"
-        @" getRegistration:function(){return Promise.resolve(undefined);},getRegistrations:function(){return Promise.resolve([]);},\n"
-        @" startMessages:function(){},addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return true;}});}\n"
         @"put(Element.prototype,'checkVisibility',function(o){o=o||{};if(!this.isConnected||!this.getClientRects().length){return false;}\n"
         @" var s=getComputedStyle(this);if((o.checkVisibilityCSS||o.visibilityProperty)&&s.visibility!=='visible'){return false;}\n"
         @" if((o.checkOpacity||o.opacityProperty)){for(var e=this;e&&e.nodeType===1;e=e.parentElement){if(getComputedStyle(e).opacity==='0'){return false;}}}\n"
@@ -1887,6 +1885,27 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     }
     id configuration = ((id (*)(id, SEL))objc_msgSend)(webViewObject, configurationSelector);
     BrowserConfigurePrivateMediaPreferencesWanted(configuration, allowed && BrowserMediaPlaybackWanted());
+}
+
+// The engine of tvOS 16.4 to 16.6 aborts on color-mix() with currentcolor in ::placeholder and in gradients
+// (applyValueColor, computeStops: bad variant access). Without the feature the page takes its older colours.
+- (void)setColorMixAllowed:(BOOL)allowed {
+    id configuration = BrowserObjectResultForGetter(self.runtimeWebView, @"configuration");
+    id preferences = BrowserObjectResultForGetter(configuration, @"preferences");
+    for (NSArray<NSString *> *names in @[@[@"_features", @"_setEnabled:forFeature:"],
+                                         @[@"_experimentalFeatures", @"_setEnabled:forExperimentalFeature:"]]) {
+        SEL list = NSSelectorFromString(names[0]);
+        SEL setter = NSSelectorFromString(names[1]);
+        if (![[preferences class] respondsToSelector:list] || ![preferences respondsToSelector:setter]) {
+            continue;
+        }
+        for (id feature in ((NSArray *(*)(id, SEL))objc_msgSend)([preferences class], list)) {
+            if ([[feature valueForKey:@"key"] isEqual:@"CSSColorMixEnabled"]) {
+                ((void (*)(id, SEL, BOOL, id))objc_msgSend)(preferences, setter, allowed, feature);
+                return;
+            }
+        }
+    }
 }
 
 - (void)pauseAllMediaPlayback {

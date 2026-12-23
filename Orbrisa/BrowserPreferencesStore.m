@@ -14,6 +14,7 @@ static NSString * const kEdgeAutoScrollEnabledDefaultsKey = @"EdgeAutoScrollEnab
 static NSString * const kTapToClickEnabledDefaultsKey = @"TapToClickEnabled";
 static NSString * const kMobileFallbackHostsDefaultsKey = @"MobileFallbackHosts";
 static NSString * const kMediaOffHostsDefaultsKey = @"MediaOffHosts";
+static NSString * const kColorMixOffHostsDefaultsKey = @"ColorMixOffHosts";
 static NSString * const kLightenHeavySitesEnabledDefaultsKey = @"LightenHeavySitesEnabled";
 
 static NSUInteger const kDefaultTextFontSize = 100;
@@ -251,6 +252,26 @@ static NSUInteger const kMaximumTextFontSize = 200;
 
 - (void)clearMediaOffHosts {
     [[self defaults] removeObjectForKey:kMediaOffHostsDefaultsKey];
+}
+
+- (NSArray<NSString *> *)colorMixOffHosts {
+    return [[self defaults] arrayForKey:kColorMixOffHostsDefaultsKey] ?: @[];
+}
+
+- (BOOL)isColorMixOffHost:(NSString *)host {
+    return host.length > 0 && [[self colorMixOffHosts] containsObject:[self mediaOffKeyForHost:host]];
+}
+
+- (void)addColorMixOffHost:(NSString *)host {
+    if (host.length == 0 || [self isColorMixOffHost:host]) {
+        return;
+    }
+    NSMutableArray<NSString *> *hosts = [[self colorMixOffHosts] mutableCopy];
+    [hosts addObject:[self mediaOffKeyForHost:host]];
+    while (hosts.count > 200) {
+        [hosts removeObjectAtIndex:0];
+    }
+    [[self defaults] setObject:hosts forKey:kColorMixOffHostsDefaultsKey];
 }
 
 - (BOOL)lightenHeavySitesEnabled {

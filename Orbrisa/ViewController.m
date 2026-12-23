@@ -3040,6 +3040,7 @@ static const NSTimeInterval kStablePageTime = 20.0;
     }
     [(BrowserWebView *)webView setPageMediaAllowed:![self.preferencesStore isBuiltInPhonePageHost:host] &&
         ![self.preferencesStore isMediaOffHost:host]];
+    [(BrowserWebView *)webView setColorMixAllowed:![self.preferencesStore isColorMixOffHost:host]];
     NSString *normalAgent = self.preferencesStore.userAgent;
     if (normalAgent.length == 0) {
         return NO;
@@ -3161,6 +3162,19 @@ static const NSTimeInterval kStablePageTime = 20.0;
     BOOL blameShownPage = wasLoadingAnotherPage && self.consecutiveWebContentCrashes <= 1 && self.shownHost.length > 0;
     if ([self switchOffMediaForHost:blameShownPage ? self.shownHost : crashedHost thenLoad:urlString]) {
         return;
+    }
+
+    // Media was not it. One more cause is known, and the page can be opened without it.
+    if (crashedHost.length > 0 && ![self.preferencesStore isColorMixOffHost:crashedHost]) {
+        [self.preferencesStore addColorMixOffHost:crashedHost];
+        BrowserDiagInfo(BrowserDiagCategoryUI, @"color-mix-off", nil,
+                        [NSString stringWithFormat:@"deaths=%lu host=%@", (unsigned long)browserWebView.webContentTerminationCount, crashedHost]);
+        self.consecutiveWebContentCrashes = 0;
+        NSURLRequest *request = [self.navigationService requestForURLString:urlString];
+        if (request != nil) {
+            [browserWebView loadRequest:request];
+            return;
+        }
     }
 
     if (self.consecutiveWebContentCrashes <= 1) {
