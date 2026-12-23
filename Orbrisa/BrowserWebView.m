@@ -1731,6 +1731,40 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     return self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector] ? ((BOOL (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector) : NO;
 }
 
+- (NSString *)currentHistoryURLString {
+    id list = [self.runtimeWebView respondsToSelector:NSSelectorFromString(@"backForwardList")] ? [self.runtimeWebView valueForKey:@"backForwardList"] : nil;
+    id item = [list respondsToSelector:NSSelectorFromString(@"currentItem")] ? [list valueForKey:@"currentItem"] : nil;
+    NSURL *URL = [item respondsToSelector:NSSelectorFromString(@"URL")] ? [item valueForKey:@"URL"] : nil;
+    return [URL isKindOfClass:[NSURL class]] ? URL.absoluteString : nil;
+}
+
+- (id)pageHistory {
+    SEL selector = NSSelectorFromString(@"_sessionState");
+    if ([self currentHistoryURLString].length == 0 || ![self.runtimeWebView respondsToSelector:selector]) {
+        return nil;
+    }
+    return ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
+}
+
+- (void)loadRequest:(NSURLRequest *)request afterPageHistory:(id)history {
+    SEL selector = NSSelectorFromString(@"_restoreSessionState:andNavigate:");
+    if (history == nil || request == nil || ![self.runtimeWebView respondsToSelector:selector]) {
+        [self loadRequest:request];
+        return;
+    }
+    ((id (*)(id, SEL, id, BOOL))objc_msgSend)(self.runtimeWebView, selector, history, NO);
+    // Already the last entry: go to it, since loading it again would put it in the list twice and Back would seem to do nothing.
+    if ([[self currentHistoryURLString] isEqualToString:request.URL.absoluteString]) {
+        self.lastRequest = request;
+        if ([self.delegate respondsToSelector:@selector(webView:didRequestLoadOfURL:)]) {
+            [self.delegate webView:self didRequestLoadOfURL:request.URL];
+        }
+        ((id (*)(id, SEL, id, BOOL))objc_msgSend)(self.runtimeWebView, selector, history, YES);
+        return;
+    }
+    [self loadRequest:request];
+}
+
 - (void)loadRequest:(NSURLRequest *)request {
     if (request == nil || self.runtimeWebView == nil) {
         return;

@@ -81,6 +81,9 @@ FOUNDATION_EXPORT NSString * const BrowserForceDarkPagesDidChangeNotification;
 - (instancetype)initWithPopupConfiguration:(id _Nonnull)configuration userAgent:(NSString * _Nullable)userAgent NS_DESIGNATED_INITIALIZER;
 
 - (void)loadRequest:(NSURLRequest * _Nullable)request;
+// The pages behind and ahead of the shown one, to hand to the web view that takes this one's place. nil when there are none.
+- (id _Nullable)pageHistory;
+- (void)loadRequest:(NSURLRequest * _Nullable)request afterPageHistory:(id _Nullable)history;
 /// What WebKit itself says. `loading` turns NO as soon as one load fails, even when the next has begun.
 @property (nonatomic, readonly, getter=isEngineLoading) BOOL engineLoading;
 /// Cancels whatever is loading.

@@ -22,6 +22,7 @@ Fixes from a survey of 300 often-visited sites (visit, scroll, click) on the tvO
 - After a page death or a hang the address asked for is opened, not the page shown before it.
 - A page that died a few seconds after finishing was reloaded for ever; it now has to stay up 20 s to count as recovered.
 - The cancelled load of the previous page no longer switches off the watchdog of the next one, and a page process that stays silent is replaced after 8 s instead of 30 s.
+- Back still leads to the page before when a page death, a hang or a setting put a new web view in the place of the old one.
 - Fit Page Width takes the zoom back a little when the right edge of a page ends up off the screen (up to 15 %).
 - A video file whose server does not say what it is no longer ends the app (vimeo.com). Log: `file-check`.
 - `auth-challenge` is logged only for passwords and failures (it was 65 % of the log).
