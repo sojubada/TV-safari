@@ -35,6 +35,8 @@ FOUNDATION_EXPORT NSString *BrowserStorageSummary(void);
 /// NSUserDefaults key. NO (default): pages are kept off AVFoundation, the
 /// tvOS 16 crash path. YES: Orbrisa's original media setup.
 FOUNDATION_EXPORT NSString * const BrowserMediaPlaybackEnabledDefaultsKey;
+/// The same switch as a value (on unless set to NO).
+FOUNDATION_EXPORT BOOL BrowserMediaPlaybackWanted(void);
 /// NSUserDefaults key for the ad and tracker blocker (on unless set to NO).
 FOUNDATION_EXPORT NSString * const BrowserContentBlockingEnabledDefaultsKey;
 
