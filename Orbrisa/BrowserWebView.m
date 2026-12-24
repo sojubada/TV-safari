@@ -1121,6 +1121,7 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 @property (nullable, nonatomic, strong) NSURLRequest *askedRequest;
 @property (nonatomic) CFTimeInterval askedCancelledTime;
 @property (nonatomic) NSUInteger askedAgainCount;
+@property (nonatomic) BOOL askedStarted;
 @property (nonatomic, readwrite) NSUInteger navigationNumber;
 @property (nonatomic) NSUInteger failureCount;
 @property (nonatomic) CFTimeInterval lastUserClickTime;
@@ -1821,6 +1822,7 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     }
     self.pendingNavigation = navigation;
     self.askedNavigation = navigation;
+    self.askedStarted = NO;
     self.askedTime = CACurrentMediaTime();
     self.navigationNumber += 1;
 }
@@ -1832,6 +1834,26 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     return navigation != nil && self.askedNavigation != nil && self.pendingNavigation == self.askedNavigation &&
         navigation != self.askedNavigation && self.lastUserClickTime < self.askedTime &&
         CACurrentMediaTime() - self.askedTime < 30.0;
+}
+
+// The page's own load can push out an asked one that has not begun yet, and WebKit reports nothing for that
+// (survey: tradingview.com after news1.kr). Looked at a moment after the page's load was refused.
+- (void)askAgainIfAskedLoadWasLost {
+    NSURLRequest *asked = self.askedRequest;
+    id navigation = self.askedNavigation;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        BOOL cancelled = self.askedCancelledTime >= self.askedTime;
+        if (self == nil || asked == nil || self.askedRequest != asked || self.askedNavigation != navigation || (self.askedStarted && !cancelled) ||
+            self.lastCommitTime > self.askedTime || self.askedAgainCount >= 3) {
+            return;
+        }
+        self.askedAgainCount += 1;
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"left-page-load", nil,
+                        [NSString stringWithFormat:@"asked load lost, asked again=%lu host=%@", (unsigned long)self.askedAgainCount, asked.URL.host ?: @"-"]);
+        [self startLoadOfRequest:asked];
+    });
 }
 
 // The same page can also have stopped the asked load first, when both run in one process: WebKit drops a load that is
@@ -2623,6 +2645,9 @@ static NSString * const kBrowserMeasureContentScript =
 }
 
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation {
+    if (navigation != nil && navigation == self.askedNavigation) {
+        self.askedStarted = YES;
+    }
     if (navigation != nil && navigation != self.pendingNavigation) {
         self.pendingNavigation = navigation;  // the page's own doing: a link, a form, a script
         self.navigationNumber += 1;
@@ -2767,6 +2792,7 @@ static NSString * const kBrowserMeasureContentScript =
         if (decisionHandler != nil) {
             decisionHandler(0);
         }
+        [self askAgainIfAskedLoadWasLost];
         return;
     }
 
