@@ -1,0 +1,28 @@
+# Temporary branch, not for merging: asks again for a release build that GitHub dropped for lack of a macOS runner.
+name: release-retry
+on:
+  push:
+    branches: [ci/release-retry]
+permissions: {actions: write}
+concurrency: {group: release-retry, cancel-in-progress: true}
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env: {GH_TOKEN: "${{ github.token }}", R: "${{ github.repository }}", ID: "51567406046"}
+    steps:
+      - run: |
+          n=0
+          while [ $n -lt 16 ]; do
+            s=$(gh api "repos/$R/actions/runs/$ID" -q '.status+" "+(.conclusion//"")') || { sleep 60; continue; }
+            case "$s" in
+              "completed cancelled") ;;
+              completed*)
+                # "failure" with no step run is a dropped job too; a job that ran and failed is left for a person.
+                [ "$s" = "completed success" ] && exit 0
+                [ "$(gh api "repos/$R/actions/runs/$ID/jobs" -q '[.jobs[].steps[]?]|length')" = 0 ] || exit 1 ;;
+              *) sleep 60; continue ;;
+            esac
+            gh api -X POST "repos/$R/actions/runs/$ID/rerun-failed-jobs" && n=$((n+1)); echo "asked again $n"
+            sleep 60
+          done
