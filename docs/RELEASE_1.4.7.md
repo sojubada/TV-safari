@@ -8,7 +8,7 @@ First build with the fixes from the 300-site survey. Checked on the tvOS 16.4 si
 |---|---|---|
 | Media gate also for `Audio()`, shadow roots, `preload` | Settings > Video Playback > Start Videos Only When Clicked | 7031c5e, 6b5d5c4 |
 | Phone page after 403, 405, 429 | Settings > Compatibility > lighten heavy sites | b70645e, 6b5d5c4 |
-| A left page cannot replace the asked address | none | 6b5d5c4 and the commit after 1.4.7 was numbered |
+| A left page cannot replace the asked address | none | 575aa91, 6b5d5c4 |
 | Loads by navigation object, media gate, Back past bounces, site exceptions | gate as above; Reset This Site's Exceptions | 13ce9e4 |
 | Pages opened without `color-mix()` after a death | Reset This Site's Exceptions | 25b38d2 |
 | `www.` when a bare domain never answers | none | ba409ae |
