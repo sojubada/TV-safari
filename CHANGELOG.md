@@ -9,7 +9,7 @@ Fixes from a survey of 300 often-visited sites (visit, scroll, click) on the tvO
 ### Added
 - **Pictures the system cannot decode (WebP)**: a failed picture is loaded again by the app, first asking the server for a JPEG or PNG; what still comes as WebP is decoded with libwebp. Large ones go in as blobs, not as long `data:` addresses. Adverts the blocker stops stay stopped. Switch: Settings > Compatibility > Repair Pictures That Fail (WebP). Log: `image-fallback`.
 - **Sites whose video stops the page**: after the first page death the in-page media of that one site is switched off, a notice says so, and the page opens again. Log: `media-off-site`, `media-process`.
-- **Videos start only when clicked**: until the first click no page loads or plays a video or sound, since fetching one is what ends the media process on tvOS 16. Switch: Settings > Video Playback > Start Videos Only When Clicked.
+- **Videos start only when clicked**: until the first click a page's videos and sounds are held back, since fetching one is what ends the media process on tvOS 16 (some pages still get one through). Switch: Settings > Video Playback > Start Videos Only When Clicked.
 - **Exceptions per site** in one list (video off, simpler colors, ads allowed), with Block Ads on This Site and Reset This Site's Exceptions: Settings > Compatibility. What the app learned by itself is tried again after an update. Log: `site-ads`, `site-reset`.
 - A site whose page process dies three times within five minutes is no longer opened again by itself; the choice is offered. Log: `stopped`.
 - The diagnostic log opens with the last 50 key events (loads with their number, process changes, deaths, memory warnings), which survive the end of the app.
