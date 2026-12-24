@@ -2,7 +2,7 @@
 
 All notable changes to Orbrisa. The format follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.4.7] – 2026-12-24
 
 Fixes from a survey of 300 often-visited sites (visit, scroll, click) on the tvOS 16.4 simulator.
 
