@@ -122,6 +122,8 @@ jobs:
           IPA: ${{ steps.package.outputs.ipa }}
           VERSION: ${{ steps.package.outputs.version }}
           SHA256: ${{ steps.package.outputs.sha256 }}
+          # A build of a branch is for testing: it must not become the "latest" release.
+          PRERELEASE: ${{ github.ref_name != github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           TAG="${{ github.event.inputs.release_tag }}"
@@ -139,5 +141,5 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$IPA" --clobber
           else
-            gh release create "$TAG" "$IPA" --title "tvOS Browser $VERSION for tvOS 16 ($TAG)" --notes-file notes.md
+            gh release create "$TAG" "$IPA" --target "$GITHUB_SHA" --prerelease="$PRERELEASE" --title "tvOS Browser $VERSION for tvOS 16 ($TAG)" --notes-file notes.md
           fi
