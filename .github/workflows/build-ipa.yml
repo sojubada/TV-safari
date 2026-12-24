@@ -22,7 +22,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Named, not "latest": jobs for "latest" were dropped four times in a row for lack of a runner (2026-12-24).
+    runs-on: macos-26
 
     steps:
       - name: Check out source
