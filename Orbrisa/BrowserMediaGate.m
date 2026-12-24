@@ -32,7 +32,10 @@ NSString *BrowserMediaGateScript(void) {
     @" Object.defineProperty(P,k,{get:d.get,set:function(v){hold(this);d.set.call(this,v);},configurable:true,enumerable:d.enumerable});});\n"
     @"Object.defineProperty(P,'preload',{get:preload.get,set:function(v){preload.set.call(this,open?v:'none');},configurable:true,enumerable:true});\n"
     @"Object.defineProperty(P,'autoplay',{get:auto.get,set:function(v){if(v&&!open){held.add(this);return;}auto.set.call(this,v);},configurable:true,enumerable:true});\n"
-    @"P.setAttribute=function(n,v){E.setAttribute.call(this,n,v);if(!open&&/^(src|autoplay|preload)$/i.test(n)){hold(this);}};\n"
+    // Not even for a moment: with preload at "metadata", or gone, the engine starts to fetch at once.
+    @"P.setAttribute=function(n,v){if(!open){if(/^autoplay$/i.test(n)){held.add(this);return;}if(/^preload$/i.test(n)){v='none';}\n"
+    @" else if(/^src$/i.test(n)){hold(this);}}return E.setAttribute.call(this,n,v);};\n"
+    @"P.removeAttribute=function(n){if(!open&&/^preload$/i.test(n)){return;}return E.removeAttribute.call(this,n);};\n"
     // The parser's own elements: the observer runs before the engine picks their file.
     @"var lists=[document.getElementsByTagName('video'),document.getElementsByTagName('audio')],seen=new WeakSet();\n"
     @"var watch=new MutationObserver(function(){if(open){watch.disconnect();return;}\n"
