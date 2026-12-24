@@ -1117,6 +1117,10 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 /// The newest load the app itself asked for, and when.
 @property (nullable, nonatomic, strong) id askedNavigation;
 @property (nonatomic) CFTimeInterval askedTime;
+/// Its request, until the app itself stops it, and when something else cancelled it before it was shown.
+@property (nullable, nonatomic, strong) NSURLRequest *askedRequest;
+@property (nonatomic) CFTimeInterval askedCancelledTime;
+@property (nonatomic) NSUInteger askedAgainCount;
 @property (nonatomic, readwrite) NSUInteger navigationNumber;
 @property (nonatomic) NSUInteger failureCount;
 @property (nonatomic) CFTimeInterval lastUserClickTime;
@@ -1787,6 +1791,11 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
 }
 
 - (void)loadRequest:(NSURLRequest *)request {
+    self.askedAgainCount = 0;
+    [self startLoadOfRequest:request];
+}
+
+- (void)startLoadOfRequest:(NSURLRequest *)request {
     if (request == nil || self.runtimeWebView == nil) {
         return;
     }
@@ -1795,6 +1804,7 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     // browser looks dead.
     [self stopLoading];
     self.lastRequest = request;
+    self.askedRequest = request;
     if ([self.delegate respondsToSelector:@selector(webView:didRequestLoadOfURL:)]) {
         [self.delegate webView:self didRequestLoadOfURL:request.URL];
     }
@@ -1824,6 +1834,14 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
         CACurrentMediaTime() - self.askedTime < 30.0;
 }
 
+// The same page can also have stopped the asked load first, when both run in one process: WebKit drops a load that is
+// under way as soon as the page schedules one of its own. By the time that one asks, the asked load has ended.
+- (BOOL)isLeftPageFollowingCancelledAsk:(id)navigation {
+    return navigation != nil && navigation != self.askedNavigation && self.askedRequest != nil && self.pendingNavigation == nil &&
+        self.askedCancelledTime >= self.askedTime && CACurrentMediaTime() - self.askedCancelledTime < 1.5 &&
+        self.lastUserClickTime < self.askedTime && self.askedAgainCount < 3;
+}
+
 - (BOOL)hasPendingNavigation {
     return self.pendingNavigation != nil;
 }
@@ -1834,6 +1852,7 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
 }
 
 - (void)stopLoading {
+    self.askedRequest = nil;
     SEL selector = NSSelectorFromString(@"stopLoading");
     if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
         ((void (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
@@ -2675,6 +2694,9 @@ static NSString * const kBrowserMeasureContentScript =
     if (isCurrent) {
         self.pendingNavigation = nil;
     }
+    if (navigation != nil && navigation == self.askedNavigation && error.code == NSURLErrorCancelled) {
+        self.askedCancelledTime = CACurrentMediaTime();
+    }
     [self reportFailure:error isCurrent:isCurrent];
 }
 
@@ -2745,6 +2767,23 @@ static NSString * const kBrowserMeasureContentScript =
         if (decisionHandler != nil) {
             decisionHandler(0);
         }
+        return;
+    }
+
+    if ([self isLeftPageFollowingCancelledAsk:navigation]) {
+        NSURLRequest *asked = self.askedRequest;
+        self.askedAgainCount += 1;
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"left-page-load", nil,
+                        [NSString stringWithFormat:@"ignored, asked again=%lu type=%ld host=%@", (unsigned long)self.askedAgainCount, (long)navigationType, request.URL.host ?: @"-"]);
+        if (decisionHandler != nil) {
+            decisionHandler(0);
+        }
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (weakSelf.askedRequest == asked) {
+                [weakSelf startLoadOfRequest:asked];
+            }
+        });
         return;
     }
 
