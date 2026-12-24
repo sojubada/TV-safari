@@ -3365,14 +3365,14 @@ static const NSTimeInterval kStablePageTime = 20.0;
 }
 
 // Some sites turn away a desktop browser that is really the engine of a phone or TV (survey: ebay.com, macys.com,
-// adidas.com and five more answered 403 to the desktop page and opened as phone pages). Asked once per site; one
+// adidas.com and five more answered 403 or 429 to the desktop page and opened as phone pages). Asked once per site; one
 // that refuses the phone page too keeps the normal one.
 - (BOOL)webView:(id)webView shouldReplaceAnswerWithStatus:(NSInteger)status forURL:(NSURL *)URL {
     NSString *host = URL.host.lowercaseString;
     if (webView != self.webview || host.length == 0) {
         return NO;
     }
-    BOOL refused = status == 403 || status == 405;
+    BOOL refused = status == 403 || status == 405 || status == 429;
     BOOL tried = [self.phonePageTriedHosts containsObject:host];
     if (tried && refused && [self.preferencesStore isMobileFallbackHost:host]) {
         [self.preferencesStore removeMobileFallbackHost:host];
