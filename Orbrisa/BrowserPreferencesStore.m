@@ -218,6 +218,12 @@ NSString * const BrowserSiteExceptionAdsAllowed = @"ads";
     [[self defaults] setObject:hosts forKey:kMobileFallbackHostsDefaultsKey];
 }
 
+- (void)removeMobileFallbackHost:(NSString *)host {
+    NSMutableArray<NSString *> *hosts = [[self mobileFallbackHosts] mutableCopy];
+    [hosts removeObject:host.lowercaseString ?: @""];
+    [[self defaults] setObject:hosts forKey:kMobileFallbackHostsDefaultsKey];
+}
+
 - (void)clearMobileFallbackHosts {
     [[self defaults] removeObjectForKey:kMobileFallbackHostsDefaultsKey];
 }

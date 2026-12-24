@@ -38,6 +38,13 @@ NSString *BrowserMediaGateScript(void) {
     @"var watch=new MutationObserver(function(){if(open){watch.disconnect();return;}\n"
     @" lists.forEach(function(l){for(var i=0;i<l.length;i++){if(!seen.has(l[i])){seen.add(l[i]);hold(l[i]);}}});});\n"
     @"watch.observe(document,{childList:true,subtree:true});\n"
+    // Neither of these ever shows up in the document: new Audio(url) fetches at once, and players live in shadow roots.
+    @"var NativeAudio=window.Audio;\n"
+    @"window.Audio=function Audio(u){if(open){return u===undefined?new NativeAudio():new NativeAudio(u);}\n"
+    @" var a=new NativeAudio();if(u!==undefined){a.src=u;}return a;};window.Audio.prototype=NativeAudio.prototype;\n"
+    @"var attach=E.attachShadow;\n"
+    @"if(attach){E.attachShadow=function(o){var r=attach.call(this,o);if(!open){new MutationObserver(function(_,m){if(open){m.disconnect();return;}\n"
+    @" r.querySelectorAll('video,audio').forEach(function(v){if(!seen.has(v)){seen.add(v);hold(v);}});}).observe(r,{childList:true,subtree:true});}return r;};}\n"
     // A video that was meant to start by itself has no play button of its own: a click on it starts it.
     @"document.addEventListener('click',function(e){if(!clicked()){return;}\n"
     @" var v=document.elementsFromPoint(e.clientX,e.clientY).filter(function(x){return held.has(x);})[0];\n"

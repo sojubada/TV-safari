@@ -1114,6 +1114,9 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 /// the cancelled end of an older one can be told from the failure of the newest.
 @property (nullable, nonatomic, strong) id pendingNavigation;
 @property (nullable, nonatomic, strong) id committedNavigation;
+/// The newest load the app itself asked for, and when.
+@property (nullable, nonatomic, strong) id askedNavigation;
+@property (nonatomic) CFTimeInterval askedTime;
 @property (nonatomic, readwrite) NSUInteger navigationNumber;
 @property (nonatomic) NSUInteger failureCount;
 @property (nonatomic) CFTimeInterval lastUserClickTime;
@@ -1807,7 +1810,18 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
         return;
     }
     self.pendingNavigation = navigation;
+    self.askedNavigation = navigation;
+    self.askedTime = CACurrentMediaTime();
     self.navigationNumber += 1;
+}
+
+// A page being left can still send itself somewhere by script, and WebKit then drops the address the viewer asked
+// for (survey: x.com reloading itself kept github.com and foxnews.com from opening). Other browsers ignore such a
+// page until the asked address has answered; a click made since then counts as the newer wish.
+- (BOOL)isLeftPageOverridingAskedLoad:(id)navigation {
+    return navigation != nil && self.askedNavigation != nil && self.pendingNavigation == self.askedNavigation &&
+        navigation != self.askedNavigation && self.lastUserClickTime < self.askedTime &&
+        CACurrentMediaTime() - self.askedTime < 30.0;
 }
 
 - (BOOL)hasPendingNavigation {
@@ -2724,9 +2738,22 @@ static NSString * const kBrowserMeasureContentScript =
         }
     }
 
+    id navigation = isMainFrameRequest ? BrowserObjectResultForGetter(navigationAction, @"_mainFrameNavigation") : nil;
+    if ([self isLeftPageOverridingAskedLoad:navigation]) {
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"left-page-load", nil,
+                        [NSString stringWithFormat:@"ignored nav=%lu type=%ld host=%@", (unsigned long)self.navigationNumber, (long)navigationType, request.URL.host ?: @"-"]);
+        if (decisionHandler != nil) {
+            decisionHandler(0);
+        }
+        return;
+    }
+
     BOOL shouldAllow = YES;
     if ([self.delegate respondsToSelector:@selector(webView:shouldStartLoadWithRequest:navigationType:)]) {
         shouldAllow = [self.delegate webView:self shouldStartLoadWithRequest:request navigationType:navigationType];
+    }
+    if (!shouldAllow && navigation != nil && navigation == self.askedNavigation) {
+        self.askedNavigation = nil;  // refused before it began: WebKit reports no failure for it
     }
 
     if (shouldAllow && isMainFrameRequest && request != nil) {
@@ -2943,6 +2970,12 @@ windowFeatures:(id)windowFeatures {
     if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
         NSString *disposition = [[(NSHTTPURLResponse *)response valueForHTTPHeaderField:@"Content-Disposition"] lowercaseString];
         isAttachment = [disposition hasPrefix:@"attachment"];
+    }
+    NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? [(NSHTTPURLResponse *)response statusCode] : 0;
+    if (forMainFrame && status > 0 && [self.delegate respondsToSelector:@selector(webView:shouldReplaceAnswerWithStatus:forURL:)] &&
+        [self.delegate webView:self shouldReplaceAnswerWithStatus:status forURL:response.URL]) {
+        if (decisionHandler) { decisionHandler(0); }
+        return;
     }
     if (forMainFrame && (!canShow || isAttachment)) {
         BrowserDiagWarn(BrowserDiagCategoryNetwork, @"response-cancel", nil,

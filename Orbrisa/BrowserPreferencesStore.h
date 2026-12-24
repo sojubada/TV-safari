@@ -37,6 +37,7 @@ FOUNDATION_EXPORT NSString * const BrowserSiteExceptionAdsAllowed;   // without 
 @property (nonatomic, readonly) NSArray<NSString *> *mobileFallbackHosts;
 - (BOOL)isMobileFallbackHost:(nullable NSString *)host;
 - (void)addMobileFallbackHost:(nullable NSString *)host;
+- (void)removeMobileFallbackHost:(nullable NSString *)host;
 - (void)clearMobileFallbackHosts;
 - (BOOL)isBuiltInPhonePageHost:(NSString *)host;
 

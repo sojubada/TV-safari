@@ -83,7 +83,9 @@ NSString *BrowserClosePopupScript(BOOL mayHide) {
     @"['keydown','keyup'].forEach(function(t){var k=new KeyboardEvent(t,{key:'Escape',code:'Escape',bubbles:true,cancelable:true,composed:true});\n"
     @" ['keyCode','which'].forEach(function(n){Object.defineProperty(k,n,{value:27});});target.dispatchEvent(k);});\n"
     @"setTimeout(function(){try{\n"
-    @" if(gone()){window.__tvPopupResult='escape';unlock();return;}\n"
+    // Some pages only take the box away and leave its shade, or bring the box straight back.
+    @" if(gone()){window.__tvPopupResult='escape';dropShades();unlock();setTimeout(function(){try{var l=sample();if(!l||!may||isPage(l)){return;}\n"
+    @"  var r=l.getBoundingClientRect();if(Math.abs(r0.width-r.width)<9&&Math.abs(r0.height-r.height)<9){window.__tvPopupResult='escape, hidden';hide(l);unlock();}}catch(e){}},400);return;}\n"
     @" if(never){never.click();}if(close&&shown(close)){close.click();}\n"
     @" setTimeout(function(){try{var how=close?'button':'never';if(!gone()){how=may?'hidden':'kept';if(may){hide(layer);}}\n"
     @"  window.__tvPopupResult=how;if(how!=='kept'){dropShades();unlock();}}catch(e){}},own?0:350);\n"

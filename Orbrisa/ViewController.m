@@ -610,6 +610,8 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
 /// Host of the page on screen, as opposed to the one being loaded.
 @property (nonatomic, copy, nullable) NSString *shownHost;
 @property (nonatomic, copy, nullable) NSString *wwwRetryHost;
+/// Sites that refused the desktop page and were asked for the phone page since the app started.
+@property (nonatomic, strong, nullable) NSMutableSet<NSString *> *phonePageTriedHosts;
 /// When the page process of each host died lately.
 @property (nonatomic) NSMutableDictionary<NSString *, NSMutableArray<NSDate *> *> *deathTimesByHost;
 /// Layers on the page of `hiddenLayersPage` that had to be hidden because nothing on them closes them.
@@ -3359,6 +3361,39 @@ static const NSTimeInterval kStablePageTime = 20.0;
         return NO;
     }
     [self.tabCoordinator prepareTabForRequest:request webView:webView];
+    return YES;
+}
+
+// Some sites turn away a desktop browser that is really the engine of a phone or TV (survey: ebay.com, macys.com,
+// adidas.com and five more answered 403 to the desktop page and opened as phone pages). Asked once per site; one
+// that refuses the phone page too keeps the normal one.
+- (BOOL)webView:(id)webView shouldReplaceAnswerWithStatus:(NSInteger)status forURL:(NSURL *)URL {
+    NSString *host = URL.host.lowercaseString;
+    if (webView != self.webview || host.length == 0) {
+        return NO;
+    }
+    BOOL refused = status == 403 || status == 405;
+    BOOL tried = [self.phonePageTriedHosts containsObject:host];
+    if (tried && refused && [self.preferencesStore isMobileFallbackHost:host]) {
+        [self.preferencesStore removeMobileFallbackHost:host];
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"phone-page-retry", nil, [NSString stringWithFormat:@"status=%ld again, undone host=%@", (long)status, host]);
+        return NO;
+    }
+    NSString *method = [(BrowserWebView *)webView request].HTTPMethod;
+    if (!refused || tried || !self.preferencesStore.lightenHeavySitesEnabled || self.preferencesStore.mobileModeEnabled ||
+        [self.preferencesStore isMobileFallbackHost:host] || (method.length > 0 && ![method isEqualToString:@"GET"])) {
+        return NO;
+    }
+    if (self.phonePageTriedHosts == nil) {
+        self.phonePageTriedHosts = [NSMutableSet set];
+    }
+    [self.phonePageTriedHosts addObject:host];
+    [self.preferencesStore addMobileFallbackHost:host];
+    BrowserDiagInfo(BrowserDiagCategoryNetwork, @"phone-page-retry", nil, [NSString stringWithFormat:@"status=%ld host=%@", (long)status, host]);
+    NSURLRequest *request = [self.navigationService requestForURLString:URL.absoluteString];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [(BrowserWebView *)webView loadRequest:request];
+    });
     return YES;
 }
 

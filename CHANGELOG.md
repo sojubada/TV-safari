@@ -22,6 +22,8 @@ Fixes from a survey of 300 often-visited sites (visit, scroll, click) on the tvO
 - Switches for these: Settings > Compatibility.
 
 ### Fixed
+- A page being left that reloads itself by script no longer takes the place of the address just asked for (x.com). Log: `left-page-load`.
+- A site that refuses the desktop page (403 or 405) is asked once for its phone page; eBay, Macy's, adidas, H&M, Expedia and others then open. Log: `phone-page-retry`.
 - Loads are told apart by WebKit's own navigation object instead of by address, so the end of a cancelled load never counts for the newest one.
 - Back passes over a page that sends the viewer straight on again, and after a click on a page that changes its address by script it no longer leaves the site. Log: `back | bounced=`.
 - A load error was dropped without a message whenever another page was still on screen; the message and the retry over http now come.

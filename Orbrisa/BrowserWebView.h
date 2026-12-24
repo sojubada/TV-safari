@@ -12,6 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)webViewDidFinishLoad:(id _Nonnull)webView;
 /// `isCurrent` is NO when the load that failed is not the newest one: a later address has already been asked for.
 - (void)webView:(id _Nonnull)webView didFailLoadWithError:(NSError * _Nonnull)error isCurrent:(BOOL)isCurrent;
+/// The page's server has answered with this status. YES drops the answer: the delegate loads something else.
+- (BOOL)webView:(id _Nonnull)webView shouldReplaceAnswerWithStatus:(NSInteger)status forURL:(NSURL * _Nullable)URL;
 /// A load was asked for. Sent before WebKit is, so a watchdog can start even
 /// when the page process never answers (it then never sends DidStartLoad).
 - (void)webView:(id _Nonnull)webView didRequestLoadOfURL:(NSURL * _Nullable)URL;
