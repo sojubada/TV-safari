@@ -17,6 +17,8 @@ FOUNDATION_EXPORT NSString * const BrowserContentRuleListDidBecomeAvailableNotif
 + (instancetype)sharedController;
 - (void)prepareRuleListIfNeeded;
 - (nullable id)compiledRuleList;
+/// YES when the block list stops this host and blocking is on. The first call reads the list: not for the main thread.
+- (BOOL)blocksHost:(nullable NSString *)host;
 - (NSString *)applyContentBlockingToWebView:(nullable BrowserWebView *)webView enabled:(BOOL)enabled;
 - (NSString *)diagnosticsReport;
 

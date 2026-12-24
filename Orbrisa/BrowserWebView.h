@@ -10,13 +10,19 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)webViewDidStartLoad:(id _Nonnull)webView;
 - (void)webViewDidCommitNavigation:(id _Nonnull)webView;
 - (void)webViewDidFinishLoad:(id _Nonnull)webView;
-- (void)webView:(id _Nonnull)webView didFailLoadWithError:(NSError * _Nonnull)error;
+/// `isCurrent` is NO when the load that failed is not the newest one: a later address has already been asked for.
+- (void)webView:(id _Nonnull)webView didFailLoadWithError:(NSError * _Nonnull)error isCurrent:(BOOL)isCurrent;
+/// The page's server has answered with this status. YES drops the answer: the delegate loads something else.
+- (BOOL)webView:(id _Nonnull)webView shouldReplaceAnswerWithStatus:(NSInteger)status forURL:(NSURL * _Nullable)URL;
 /// A load was asked for. Sent before WebKit is, so a watchdog can start even
 /// when the page process never answers (it then never sends DidStartLoad).
 - (void)webView:(id _Nonnull)webView didRequestLoadOfURL:(NSURL * _Nullable)URL;
 /// The web content process ended. Without a reload the page keeps showing
 /// what it had drawn and nothing below it ever appears.
 - (void)browserWebViewWebContentProcessDidTerminate:(id _Nonnull)webView;
+/// The process that draws the page and plays its media died twice within a minute of the load. The page is
+/// still there but stays blank.
+- (void)browserWebViewMediaProcessKeepsDying:(id _Nonnull)webView;
 /// window.open from the page: return a web view made with WebKit's `configuration` (initWithPopupConfiguration:)
 /// shown as a tab, without loading anything — WebKit loads it and keeps window.opener linked (sign-in and
 /// payment windows report back through it). nil = open the address in a plain new tab instead.
@@ -32,6 +38,8 @@ FOUNDATION_EXPORT NSString *BrowserStorageSummary(void);
 /// NSUserDefaults key. NO (default): pages are kept off AVFoundation, the
 /// tvOS 16 crash path. YES: Orbrisa's original media setup.
 FOUNDATION_EXPORT NSString * const BrowserMediaPlaybackEnabledDefaultsKey;
+/// The same switch as a value (on unless set to NO).
+FOUNDATION_EXPORT BOOL BrowserMediaPlaybackWanted(void);
 /// NSUserDefaults key for the ad and tracker blocker (on unless set to NO).
 FOUNDATION_EXPORT NSString * const BrowserContentBlockingEnabledDefaultsKey;
 
@@ -76,6 +84,9 @@ FOUNDATION_EXPORT NSString * const BrowserForceDarkPagesDidChangeNotification;
 - (instancetype)initWithPopupConfiguration:(id _Nonnull)configuration userAgent:(NSString * _Nullable)userAgent NS_DESIGNATED_INITIALIZER;
 
 - (void)loadRequest:(NSURLRequest * _Nullable)request;
+// The pages behind and ahead of the shown one, to hand to the web view that takes this one's place. nil when there are none.
+- (id _Nullable)pageHistory;
+- (void)loadRequest:(NSURLRequest * _Nullable)request afterPageHistory:(id _Nullable)history;
 /// Cancels whatever is loading.
 - (void)stopLoading;
 /// Shows a page made in the app (the diagnostic log).
@@ -84,12 +95,26 @@ FOUNDATION_EXPORT NSString * const BrowserForceDarkPagesDidChangeNotification;
 @property (nonatomic, readonly) NSUInteger webContentTerminationCount;
 - (void)reload;
 - (void)goBack;
+/// Back for the viewer. A page that sends the viewer straight back to where they came from is passed over;
+/// `noEarlierPage` runs when nothing lies before it.
+- (void)goBackPastBounces:(void (^)(void))noEarlierPage;
+/// Call for every click of the viewer: videos may start, and Back knows the page was used.
+- (void)noteUserClick;
+/// A load has been asked for or has begun, and nothing of it is shown yet.
+@property (nonatomic, readonly) BOOL hasPendingNavigation;
+/// Counts the loads of this web view; in the log it ties the start, the end and the failure of one load together.
+@property (nonatomic, readonly) NSUInteger navigationNumber;
+/// 0 when there is no page process (or WebKit does not say: then -1).
+@property (nonatomic, readonly) NSInteger webProcessIdentifier;
 - (void)goForward;
 - (nullable NSString *)stringByEvaluatingJavaScriptFromString:(NSString * _Nonnull)script;
 - (NSString * _Nonnull)runtimeMediaPreferenceReport;
 - (void)setUserAgent:(NSString * _Nullable)userAgent;
 - (void)pauseAllMediaPlayback;
 - (void)setPageMediaAllowed:(BOOL)allowed;
+- (void)setColorMixAllowed:(BOOL)allowed;
+/// Takes the ad blocker out of this web view, or puts it back, from the next load on.
+- (void)setContentBlockingAllowed:(BOOL)allowed;
 /// Dark mode for websites: light pages are shown dark. Saved across launches.
 @property (class, nonatomic) BOOL forceDarkPages;
 /// With dark mode on: 0 = automatic (follows the Apple TV), 1 = light, 2 = dark – for the pages and the app.
@@ -100,6 +125,8 @@ FOUNDATION_EXPORT NSString * const BrowserForceDarkPagesDidChangeNotification;
 + (void)applyAppearanceToWindows;
 /// Presses "accept all" on cookie banners automatically. On by default.
 @property (class, nonatomic) BOOL autoAcceptCookies;
+/// Presses "necessary only" / "reject all" on cookie banners instead; wins over autoAcceptCookies. Off by default.
+@property (class, nonatomic) BOOL refusesOptionalCookies;
 /// YES while the app is already waiting for an answer from a page (nested waits are skipped).
 + (BOOL)isWaitingForPage;
 /// Lets the run loop run for a moment while waiting for the page, without stacking up further waits.

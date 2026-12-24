@@ -2,6 +2,40 @@
 
 All notable changes to Orbrisa. The format follows [Keep a Changelog](https://keepachangelog.com), versions follow [Semantic Versioning](https://semver.org).
 
+## [1.4.7] – 2026-12-24
+
+Fixes from a survey of 300 often-visited sites (visit, scroll, click) on the tvOS 16.4 simulator.
+
+### Added
+- **Pictures the system cannot decode (WebP)**: a failed picture is loaded again by the app, first asking the server for a JPEG or PNG; what still comes as WebP is decoded with libwebp. Large ones go in as blobs, not as long `data:` addresses. Adverts the blocker stops stay stopped. Switch: Settings > Compatibility > Repair Pictures That Fail (WebP). Log: `image-fallback`.
+- **Sites whose video stops the page**: after the first page death the in-page media of that one site is switched off, a notice says so, and the page opens again. Log: `media-off-site`, `media-process`.
+- **Videos start only when clicked**: until the first click a page's videos and sounds are held back, since fetching one is what ends the media process on tvOS 16 (some pages still get one through). Switch: Settings > Video Playback > Start Videos Only When Clicked.
+- **Exceptions per site** in one list (video off, simpler colors, ads allowed), with Block Ads on This Site and Reset This Site's Exceptions: Settings > Compatibility. What the app learned by itself is tried again after an update. Log: `site-ads`, `site-reset`.
+- A site whose page process dies three times within five minutes is no longer opened again by itself; the choice is offered. Log: `stopped`.
+- The diagnostic log opens with the last 50 key events (loads with their number, process changes, deaths, memory warnings), which survive the end of the app.
+- Stand-ins for `Notification`, `requestIdleCallback` and `checkVisibility()`, so scripts that read them no longer stop.
+- `example.com` that has no address or only a certificate for `www`, or that shows nothing for 4 s while its `www` answers, is tried once as `www.example.com`. Log: `www-retry`.
+
+- **Pop-ups on the page**: Back closes the pop-up on top first (Escape, then its "do not show again" and close buttons, or hidden when it has none; never agree, buy, install or sign in, and a layer with a password, code or payment is never hidden) and only then leaves the page. Log: `page-popup`.
+- App-install layers and Google's sign-in bubble are hidden. New windows that lead to a blocked advert host are not opened.
+- Refuse Optional Cookies Automatically (off by default). After three message boxes a page's further boxes can be turned off.
+- Switches for these: Settings > Compatibility.
+
+### Fixed
+- A page being left that reloads itself by script no longer takes the place of the address just asked for (x.com). Log: `left-page-load`.
+- A site that refuses the desktop page (403, 405 or 429) is asked once for its phone page; eBay, Macy's, adidas, H&M, Expedia and others then open. Log: `phone-page-retry`.
+- Loads are told apart by WebKit's own navigation object instead of by address, so the end of a cancelled load never counts for the newest one.
+- Back passes over a page that sends the viewer straight on again, and after a click on a page that changes its address by script it no longer leaves the site. Log: `back | bounced=`.
+- A load error was dropped without a message whenever another page was still on screen; the message and the retry over http now come.
+- Sites whose style sheets abort the engine (`color-mix()` with `currentcolor`, tvOS 16.4 to 16.6; techradar.com, vercel.com) are opened again without that feature. Log: `color-mix-off`.
+- After a page death or a hang the address asked for is opened, not the page shown before it.
+- A page that died a few seconds after finishing was reloaded for ever; it now has to stay up 20 s to count as recovered.
+- The cancelled load of the previous page no longer switches off the watchdog of the next one, and a page process that stays silent is replaced after 8 s instead of 30 s.
+- Back still leads to the page before when a page death, a hang or a setting put a new web view in the place of the old one.
+- Fit Page Width takes the zoom back a little when the right edge of a page ends up off the screen (up to 15 %).
+- A video file whose server does not say what it is no longer ends the app (vimeo.com). Log: `file-check`.
+- `auth-challenge` is logged only for passwords and failures (it was 65 % of the log).
+
 ## [1.4.6] – 2026-12-19
 
 Site compatibility for pages other than Naver and YouTube (review bundle A–D, B6 left out).

@@ -1,6 +1,9 @@
 #import "BrowserDiagnosticsLog.h"
 #import "BrowserWebView.h"
 #import "BrowserContentBlockerController.h"
+#import "BrowserImageFallback.h"
+#import "BrowserMediaGate.h"
+#import "BrowserPagePopups.h"
 #import "BrowserLog.h"
 
 #import <dlfcn.h>
@@ -677,6 +680,7 @@ static NSString *BrowserForceDarkScriptFunction(void) {
 
 // Opt-in since 1.3.0: accepting tracking cookies on the user's behalf is off by default.
 static NSString * const kBrowserAutoAcceptCookiesEnabledKey = @"BrowserAutoAcceptCookiesEnabled";
+static NSString * const kBrowserRefuseCookiesKey = @"RefuseOptionalCookies";
 
 // Looks for a cookie/consent banner for a few seconds and presses its "accept all" button.
 // Known consent tools first (Google, OneTrust, Didomi, Cookiebot, Usercentrics, ...), then buttons
@@ -937,8 +941,47 @@ static NSString *BrowserCookieAutoAcceptScript(void) {
     return script;
 }
 
+// The opposite choice: only what the site needs. Where a banner offers no refusal it is left for the viewer.
+static NSString *BrowserCookieRefuseScript(void) {
+    return
+        @"(function(){\n"
+        @"if(window.__tvCookieRefuse){return;}window.__tvCookieRefuse=true;\n"
+        @"var SELECTORS=['#onetrust-reject-all-handler','.ot-pc-refuse-all-handler','#CybotCookiebotDialogBodyButtonDecline','#CybotCookiebotDialogBodyLevelButtonLevelOptinDeclineAll','#didomi-notice-disagree-button','.didomi-continue-without-agreeing','.cky-btn-reject','#cookiescript_reject','[data-testid=\"uc-deny-all-button\"]','.fc-cta-do-not-consent','.cmpboxbtnno','.sp_choice_type_13','#truste-consent-required','.iubenda-cs-reject-btn'];\n"
+        @"var WORDS=/^(reject( all)?( cookies)?|decline( all)?|refuse( all)?|deny( all)?|(accept )?only (necessary|essential|required)( cookies)?|(necessary|essential|required) (cookies )?only|continue without (accepting|agreeing)|alle ablehnen|ablehnen|nur notwendige.*|tout refuser|refuser|continuer sans accepter|rechazar( todo)?|rifiuta( tutto)?|필수.{0,8}(만|허용)|(모두|전체) ?거부|거부|동의하지 않음)$/i;\n"
+        @"function shown(e){var r=e.getBoundingClientRect();return r.width>2&&r.height>2&&getComputedStyle(e).visibility!=='hidden';}\n"
+        @"function inBanner(e){for(var d=0;e&&d<8;d++,e=e.parentElement){if(/cookie|consent|gdpr|privacy|쿠키/i.test((e.id||'')+' '+(typeof e.className==='string'?e.className:'')+' '+(e.getAttribute('aria-label')||''))){return true;}}return false;}\n"
+        @"function press(){var i,e;for(i=0;i<SELECTORS.length;i++){e=document.querySelector(SELECTORS[i]);if(e&&shown(e)){e.click();return true;}}\n"
+        @" var all=document.querySelectorAll('button,[role=\"button\"],a.button,input[type=\"button\"]');\n"
+        @" for(i=0;i<all.length;i++){e=all[i];if(WORDS.test((e.innerText||e.value||'').trim().replace(/\\s+/g,' '))&&shown(e)&&inBanner(e)){e.click();return true;}}return false;}\n"
+        @"var n=0,timer=setInterval(function(){try{if(press()||++n>30){clearInterval(timer);}}catch(x){clearInterval(timer);}},500);\n"
+        @"})();";
+}
+
 static NSString *BrowserForceDarkScript(BOOL enabled) {
     return [NSString stringWithFormat:@"%@(%@);", BrowserForceDarkScriptFunction(), enabled ? @"true" : @"false"];
+}
+
+// Browser features many sites read without asking first. Missing, the read itself throws and takes the rest of
+// the site's script with it (site survey: Notification, requestIdleCallback, checkVisibility).
+// Each answers "not allowed" or "nothing there", which sites handle; what the engine already has is left alone.
+// No stand-in for navigator.serviceWorker: sites that test for it then register one and wait, and koreanair.com and
+// zigzag.kr stayed empty.
+static NSString *BrowserMissingFeaturesScript(void) {
+    return
+        @"(function(){\n"
+        @"var w=window;\n"
+        @"function put(o,k,v){try{if(!(k in o)){Object.defineProperty(o,k,{value:v,writable:true,configurable:true});}}catch(e){}}\n"
+        @"var N=function Notification(){};N.permission='denied';N.maxActions=0;\n"
+        @"N.requestPermission=function(f){if(typeof f==='function'){setTimeout(function(){f('denied');},0);}return Promise.resolve('denied');};\n"
+        @"N.prototype.close=function(){};N.prototype.addEventListener=function(){};N.prototype.removeEventListener=function(){};\n"
+        @"put(w,'Notification',N);\n"
+        @"put(w,'requestIdleCallback',function(f,o){var s=Date.now();return setTimeout(function(){f({didTimeout:false,timeRemaining:function(){return Math.max(0,50-(Date.now()-s));}});},1);});\n"
+        @"put(w,'cancelIdleCallback',function(i){clearTimeout(i);});\n"
+        @"put(Element.prototype,'checkVisibility',function(o){o=o||{};if(!this.isConnected||!this.getClientRects().length){return false;}\n"
+        @" var s=getComputedStyle(this);if((o.checkVisibilityCSS||o.visibilityProperty)&&s.visibility!=='visible'){return false;}\n"
+        @" if((o.checkOpacity||o.opacityProperty)){for(var e=this;e&&e.nodeType===1;e=e.parentElement){if(getComputedStyle(e).opacity==='0'){return false;}}}\n"
+        @" return true;});\n"
+        @"})();";
 }
 
 static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
@@ -978,7 +1021,30 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
         ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, userScript);
     }
 
+    if (BrowserHidePromptsWanted()) {
+        id promptScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
+        promptScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(promptScript, userScriptInitializer, BrowserHidePromptsScript(), 0, YES);
+        if (promptScript != nil) {
+            ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, promptScript);
+        }
+    }
+
+    // Before the site's own scripts, in every frame.
+    id featuresScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
+    featuresScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(featuresScript, userScriptInitializer, BrowserMissingFeaturesScript(), 0, NO);
+    if (featuresScript != nil) {
+        ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, featuresScript);
+    }
+
     // Video stream capture: at document start (0), in every frame, so players in iframes are seen too.
+    if (BrowserMediaGateWanted()) {
+        id gateScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
+        gateScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(gateScript, userScriptInitializer, BrowserMediaGateScript(), 0, NO);
+        if (gateScript != nil) {
+            ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, gateScript);
+        }
+    }
+
     id mediaScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
     mediaScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(mediaScript, userScriptInitializer, BrowserMediaCaptureScript(), 0, NO);
     if (mediaScript != nil) {
@@ -986,9 +1052,10 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
     }
 
     // Cookie banners: at document end (1), in every frame, because many banners live in an iframe.
-    if ([[NSUserDefaults standardUserDefaults] boolForKey:kBrowserAutoAcceptCookiesEnabledKey]) {
+    BOOL refusesCookies = [BrowserWebView refusesOptionalCookies];
+    if (refusesCookies || [[NSUserDefaults standardUserDefaults] boolForKey:kBrowserAutoAcceptCookiesEnabledKey]) {
         id cookieScript = ((id (*)(id, SEL))objc_msgSend)((id)userScriptClass, @selector(alloc));
-        cookieScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(cookieScript, userScriptInitializer, BrowserCookieAutoAcceptScript(), 1, NO);
+        cookieScript = ((id (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(cookieScript, userScriptInitializer, refusesCookies ? BrowserCookieRefuseScript() : BrowserCookieAutoAcceptScript(), 1, NO);
         if (cookieScript != nil) {
             ((void (*)(id, SEL, id))objc_msgSend)(userContentController, addUserScriptSelector, cookieScript);
         }
@@ -1034,6 +1101,34 @@ static void BrowserInstallYouTubeCaptureUserScript(id configuration) {
 @property (nonatomic) NSUInteger zoomGeneration;
 @property (nonatomic) BOOL contentRuleListInstalled;
 @property (nonatomic) NSUInteger fitGeneration;
+/// Largest zoom at which the pages of `zoomLimitHost` still fit the screen (0 = no limit found).
+@property (nonatomic) CGFloat zoomLimit;
+@property (nonatomic, copy) NSString *zoomLimitHost;
+/// The process WebKit draws and plays media in, watched for a while after each page load.
+@property (nonatomic) pid_t mediaProcessIdentifier;
+/// Boxes this page has shown, and whether the viewer has had enough of them.
+@property (nonatomic) NSUInteger pageAlertCount;
+@property (nonatomic) BOOL pageAlertsSilenced;
+@property (nonatomic) NSUInteger mediaProcessChanges;
+/// The newest load until it is shown, and the load of the page on show. WebKit names each load with an object, so
+/// the cancelled end of an older one can be told from the failure of the newest.
+@property (nullable, nonatomic, strong) id pendingNavigation;
+@property (nullable, nonatomic, strong) id committedNavigation;
+/// The newest load the app itself asked for, and when.
+@property (nullable, nonatomic, strong) id askedNavigation;
+@property (nonatomic) CFTimeInterval askedTime;
+/// Its request, until the app itself stops it, and when something else cancelled it before it was shown.
+@property (nullable, nonatomic, strong) NSURLRequest *askedRequest;
+@property (nonatomic) CFTimeInterval askedCancelledTime;
+@property (nonatomic) NSUInteger askedAgainCount;
+@property (nonatomic) BOOL askedStarted;
+@property (nonatomic, readwrite) NSUInteger navigationNumber;
+@property (nonatomic) NSUInteger failureCount;
+@property (nonatomic) CFTimeInterval lastUserClickTime;
+@property (nonatomic) CFTimeInterval lastCommitTime;
+/// Goes up with every way of leaving a page, so that a watch on an older Back stops.
+@property (nonatomic) NSUInteger leaveCount;
+@property (nonatomic) NSInteger loggedWebProcessIdentifier;
 
 @end
 
@@ -1114,6 +1209,7 @@ static NSString *BrowserThickerTextScript(void) {
     if (![BrowserWebView fitsPageWidth]) {
         self.fitZoom = 0.0;
     }
+    self.zoomLimit = 0.0;
     [self applyPageScalingIfNeeded];
     [self measurePageForFitAfterDelay:0.6];
 }
@@ -1176,6 +1272,7 @@ static NSString *BrowserThickerTextScript(void) {
                                                  object:nil];
     }
     BrowserInstallYouTubeCaptureUserScript(configuration);
+    [BrowserImageFallback installInConfiguration:configuration];
     [self installMediaMessageHandlerInConfiguration:configuration];
     [self attachRuntimeWebViewWithConfiguration:configuration userAgent:userAgent];
 }
@@ -1511,6 +1608,14 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     }
 }
 
++ (BOOL)refusesOptionalCookies {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:kBrowserRefuseCookiesKey];
+}
+
++ (void)setRefusesOptionalCookies:(BOOL)refuses {
+    [[NSUserDefaults standardUserDefaults] setBool:refuses forKey:kBrowserRefuseCookiesKey];
+}
+
 + (BOOL)autoAcceptCookies {
     return [[NSUserDefaults standardUserDefaults] boolForKey:kBrowserAutoAcceptCookiesEnabledKey];
 }
@@ -1652,7 +1757,46 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     return self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector] ? ((BOOL (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector) : NO;
 }
 
+- (NSString *)currentHistoryURLString {
+    id list = [self.runtimeWebView respondsToSelector:NSSelectorFromString(@"backForwardList")] ? [self.runtimeWebView valueForKey:@"backForwardList"] : nil;
+    id item = [list respondsToSelector:NSSelectorFromString(@"currentItem")] ? [list valueForKey:@"currentItem"] : nil;
+    NSURL *URL = [item respondsToSelector:NSSelectorFromString(@"URL")] ? [item valueForKey:@"URL"] : nil;
+    return [URL isKindOfClass:[NSURL class]] ? URL.absoluteString : nil;
+}
+
+- (id)pageHistory {
+    SEL selector = NSSelectorFromString(@"_sessionState");
+    if ([self currentHistoryURLString].length == 0 || ![self.runtimeWebView respondsToSelector:selector]) {
+        return nil;
+    }
+    return ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
+}
+
+- (void)loadRequest:(NSURLRequest *)request afterPageHistory:(id)history {
+    SEL selector = NSSelectorFromString(@"_restoreSessionState:andNavigate:");
+    if (history == nil || request == nil || ![self.runtimeWebView respondsToSelector:selector]) {
+        [self loadRequest:request];
+        return;
+    }
+    ((id (*)(id, SEL, id, BOOL))objc_msgSend)(self.runtimeWebView, selector, history, NO);
+    // Already the last entry: go to it, since loading it again would put it in the list twice and Back would seem to do nothing.
+    if ([[self currentHistoryURLString] isEqualToString:request.URL.absoluteString]) {
+        self.lastRequest = request;
+        if ([self.delegate respondsToSelector:@selector(webView:didRequestLoadOfURL:)]) {
+            [self.delegate webView:self didRequestLoadOfURL:request.URL];
+        }
+        [self beginNavigation:((id (*)(id, SEL, id, BOOL))objc_msgSend)(self.runtimeWebView, selector, history, YES)];
+        return;
+    }
+    [self loadRequest:request];
+}
+
 - (void)loadRequest:(NSURLRequest *)request {
+    self.askedAgainCount = 0;
+    [self startLoadOfRequest:request];
+}
+
+- (void)startLoadOfRequest:(NSURLRequest *)request {
     if (request == nil || self.runtimeWebView == nil) {
         return;
     }
@@ -1661,16 +1805,76 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     // browser looks dead.
     [self stopLoading];
     self.lastRequest = request;
+    self.askedRequest = request;
     if ([self.delegate respondsToSelector:@selector(webView:didRequestLoadOfURL:)]) {
         [self.delegate webView:self didRequestLoadOfURL:request.URL];
     }
     SEL selector = NSSelectorFromString(@"loadRequest:");
     if ([self.runtimeWebView respondsToSelector:selector]) {
-        ((id (*)(id, SEL, id))objc_msgSend)(self.runtimeWebView, selector, request);
+        [self beginNavigation:((id (*)(id, SEL, id))objc_msgSend)(self.runtimeWebView, selector, request)];
     }
 }
 
+- (void)beginNavigation:(id)navigation {
+    self.leaveCount += 1;
+    if (navigation == nil || navigation == self.pendingNavigation) {
+        return;
+    }
+    self.pendingNavigation = navigation;
+    self.askedNavigation = navigation;
+    self.askedStarted = NO;
+    self.askedTime = CACurrentMediaTime();
+    self.navigationNumber += 1;
+}
+
+// A page being left can still send itself somewhere by script, and WebKit then drops the address the viewer asked
+// for (survey: x.com reloading itself kept github.com and foxnews.com from opening). Other browsers ignore such a
+// page until the asked address has answered; a click made since then counts as the newer wish.
+- (BOOL)isLeftPageOverridingAskedLoad:(id)navigation {
+    return navigation != nil && self.askedNavigation != nil && self.pendingNavigation == self.askedNavigation &&
+        navigation != self.askedNavigation && self.lastUserClickTime < self.askedTime &&
+        CACurrentMediaTime() - self.askedTime < 30.0;
+}
+
+// The page's own load can push out an asked one that has not begun yet, and WebKit reports nothing for that
+// (survey: tradingview.com after news1.kr). Looked at a moment after the page's load was refused.
+- (void)askAgainIfAskedLoadWasLost {
+    NSURLRequest *asked = self.askedRequest;
+    id navigation = self.askedNavigation;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        BOOL cancelled = self.askedCancelledTime >= self.askedTime;
+        if (self == nil || asked == nil || self.askedRequest != asked || self.askedNavigation != navigation || (self.askedStarted && !cancelled) ||
+            self.lastCommitTime > self.askedTime || self.askedAgainCount >= 3) {
+            return;
+        }
+        self.askedAgainCount += 1;
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"left-page-load", nil,
+                        [NSString stringWithFormat:@"asked load lost, asked again=%lu host=%@", (unsigned long)self.askedAgainCount, asked.URL.host ?: @"-"]);
+        [self startLoadOfRequest:asked];
+    });
+}
+
+// The same page can also have stopped the asked load first, when both run in one process: WebKit drops a load that is
+// under way as soon as the page schedules one of its own. By the time that one asks, the asked load has ended.
+- (BOOL)isLeftPageFollowingCancelledAsk:(id)navigation {
+    return navigation != nil && navigation != self.askedNavigation && self.askedRequest != nil && self.pendingNavigation == nil &&
+        self.askedCancelledTime >= self.askedTime && CACurrentMediaTime() - self.askedCancelledTime < 1.5 &&
+        self.lastUserClickTime < self.askedTime && self.askedAgainCount < 3;
+}
+
+- (BOOL)hasPendingNavigation {
+    return self.pendingNavigation != nil;
+}
+
+- (NSInteger)webProcessIdentifier {
+    SEL selector = NSSelectorFromString(@"_webProcessIdentifier");
+    return [self.runtimeWebView respondsToSelector:selector] ? ((pid_t (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector) : -1;
+}
+
 - (void)stopLoading {
+    self.askedRequest = nil;
     SEL selector = NSSelectorFromString(@"stopLoading");
     if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
         ((void (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
@@ -1689,6 +1893,7 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
 }
 
 - (void)reload {
+    self.leaveCount += 1;
     SEL selector = NSSelectorFromString(@"reload");
     if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
         ((void (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
@@ -1702,7 +1907,108 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     }
 }
 
+#pragma mark Back
+
+- (NSArray *)earlierPages {
+    id list = BrowserObjectResultForGetter(self.runtimeWebView, @"backForwardList");
+    id items = BrowserObjectResultForGetter(list, @"backList");
+    return [items isKindOfClass:[NSArray class]] ? items : @[];
+}
+
+static NSURL *BrowserHistoryItemURL(id item) {
+    id URL = BrowserObjectResultForGetter(item, @"URL");
+    return [URL isKindOfClass:[NSURL class]] ? URL : nil;
+}
+
+static NSString *BrowserPagePlace(NSURL *URL) {
+    return [NSString stringWithFormat:@"%@%@", URL.host.lowercaseString ?: @"", URL.path.length > 1 ? URL.path : @""];
+}
+
+- (void)goToHistoryItem:(id)item {
+    SEL selector = NSSelectorFromString(@"goToBackForwardListItem:");
+    if (item != nil && [self.runtimeWebView respondsToSelector:selector]) {
+        [self beginNavigation:((id (*)(id, SEL, id))objc_msgSend)(self.runtimeWebView, selector, item)];
+    }
+}
+
+- (void)goBackPastBounces:(void (^)(void))noEarlierPage {
+    id previous = [self earlierPages].lastObject;
+    if (previous == nil) {
+        noEarlierPage();
+        return;
+    }
+    NSURL *left = [self currentURL];
+    // WebKit's own Back passes over entries a script made without the viewer's doing, together with the page that
+    // made them. A click of the remote reaches the page as a script too, and Back then left the site altogether
+    // (survey: peacocktv.com). After a click the entry right before is the right one.
+    if (self.lastUserClickTime > self.lastCommitTime) {
+        [self goToHistoryItem:previous];
+    } else {
+        [self goBack];
+        self.leaveCount += 1;
+    }
+    NSURL *target = BrowserHistoryItemURL(previous);
+    if (![BrowserPagePlace(target) isEqualToString:BrowserPagePlace(left)]) {
+        [self watchBounceTo:left from:target arrivedAt:0.0 startedAt:CACurrentMediaTime() failures:self.failureCount leave:self.leaveCount noEarlierPage:noEarlierPage];
+    }
+}
+
+// Some pages send the viewer on by themselves the moment they are shown, back to the page just left.
+- (void)watchBounceTo:(NSURL *)left
+                 from:(NSURL *)target
+            arrivedAt:(CFTimeInterval)arrivedAt
+            startedAt:(CFTimeInterval)startedAt
+             failures:(NSUInteger)failures
+                leave:(NSUInteger)leave
+        noEarlierPage:(void (^)(void))noEarlierPage {
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        CFTimeInterval now = CACurrentMediaTime();
+        if (self == nil || self.leaveCount != leave || self.lastUserClickTime > startedAt || self.failureCount != failures || now - startedAt > 12.0) {
+            return;
+        }
+        CFTimeInterval arrived = arrivedAt;
+        if (self.pendingNavigation == nil) {
+            BOOL atLeftPage = [BrowserPagePlace([self currentURL]) isEqualToString:BrowserPagePlace(left)];
+            if (!atLeftPage) {
+                arrived = arrived > 0.0 ? arrived : now;
+                if (now - arrived > 1.5) {
+                    return;  // it stays
+                }
+            } else if (arrived > 0.0 || now - startedAt > 0.8) {
+                [self passBounceTo:left from:target noEarlierPage:noEarlierPage];
+                return;
+            }
+        }
+        [self watchBounceTo:left from:target arrivedAt:arrived startedAt:startedAt failures:failures leave:leave noEarlierPage:noEarlierPage];
+    });
+}
+
+- (void)passBounceTo:(NSURL *)left from:(NSURL *)target noEarlierPage:(void (^)(void))noEarlierPage {
+    NSArray *pages = [self earlierPages];
+    NSUInteger steps = 0;
+    for (id item in pages.reverseObjectEnumerator) {
+        steps += 1;
+        NSString *place = BrowserPagePlace(BrowserHistoryItemURL(item));
+        if ([place isEqualToString:BrowserPagePlace(left)] || [place isEqualToString:BrowserPagePlace(target)]) {
+            continue;
+        }
+        BrowserDiagInfo(BrowserDiagCategoryUI, @"back", nil, [NSString stringWithFormat:@"bounced=1 steps=%lu host=%@", (unsigned long)steps, target.host ?: @"-"]);
+        [self goToHistoryItem:item];
+        return;
+    }
+    BrowserDiagInfo(BrowserDiagCategoryUI, @"back", nil, [NSString stringWithFormat:@"bounced=1 steps=0 host=%@", target.host ?: @"-"]);
+    noEarlierPage();
+}
+
+- (void)noteUserClick {
+    self.lastUserClickTime = CACurrentMediaTime();
+    [self evaluateJavaScript:@"window.__tvClick&&window.__tvClick();1" completion:nil];
+}
+
 - (void)goForward {
+    self.leaveCount += 1;
     SEL selector = NSSelectorFromString(@"goForward");
     if (self.runtimeWebView != nil && [self.runtimeWebView respondsToSelector:selector]) {
         ((id (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
@@ -1769,6 +2075,44 @@ static NSInteger BrowserMediaQualityInURL(NSString *URLString) {
     }
     id configuration = ((id (*)(id, SEL))objc_msgSend)(webViewObject, configurationSelector);
     BrowserConfigurePrivateMediaPreferencesWanted(configuration, allowed && BrowserMediaPlaybackWanted());
+}
+
+- (void)setContentBlockingAllowed:(BOOL)allowed {
+    if (allowed == self.contentRuleListInstalled) {
+        return;
+    }
+    id configuration = BrowserObjectResultForGetter(self.runtimeWebView, @"configuration");
+    if (allowed) {
+        self.contentRuleListInstalled = BrowserInstallContentRuleList(configuration);
+        return;
+    }
+    id controller = BrowserObjectResultForGetter(configuration, @"userContentController");
+    SEL removeSelector = NSSelectorFromString(@"removeAllContentRuleLists");
+    if ([controller respondsToSelector:removeSelector]) {
+        ((void (*)(id, SEL))objc_msgSend)(controller, removeSelector);
+        self.contentRuleListInstalled = NO;
+    }
+}
+
+// The engine of tvOS 16.4 to 16.6 aborts on color-mix() with currentcolor in ::placeholder and in gradients
+// (applyValueColor, computeStops: bad variant access). Without the feature the page takes its older colours.
+- (void)setColorMixAllowed:(BOOL)allowed {
+    id configuration = BrowserObjectResultForGetter(self.runtimeWebView, @"configuration");
+    id preferences = BrowserObjectResultForGetter(configuration, @"preferences");
+    for (NSArray<NSString *> *names in @[@[@"_features", @"_setEnabled:forFeature:"],
+                                         @[@"_experimentalFeatures", @"_setEnabled:forExperimentalFeature:"]]) {
+        SEL list = NSSelectorFromString(names[0]);
+        SEL setter = NSSelectorFromString(names[1]);
+        if (![[preferences class] respondsToSelector:list] || ![preferences respondsToSelector:setter]) {
+            continue;
+        }
+        for (id feature in ((NSArray *(*)(id, SEL))objc_msgSend)([preferences class], list)) {
+            if ([[feature valueForKey:@"key"] isEqual:@"CSSColorMixEnabled"]) {
+                ((void (*)(id, SEL, BOOL, id))objc_msgSend)(preferences, setter, allowed, feature);
+                return;
+            }
+        }
+    }
 }
 
 - (void)pauseAllMediaPlayback {
@@ -1980,7 +2324,8 @@ static NSString *BrowserZoomMethodName(BrowserZoomMethod method) {
 - (CGFloat)targetZoom {
     CGFloat base = [BrowserWebView pageZoomPercent] / 100.0;
     if (self.fitZoom > 0.0 && [BrowserWebView fitsPageWidth]) {
-        return MIN(2.0, MAX(base, self.fitZoom));
+        CGFloat zoom = MIN(2.0, MAX(base, self.fitZoom));
+        return self.zoomLimit > 0.0 ? MIN(zoom, self.zoomLimit) : zoom;
     }
     return base;
 }
@@ -2233,11 +2578,80 @@ static NSString * const kBrowserMeasureContentScript =
                             [NSString stringWithFormat:@"%@ column=%.0f of %.0f (%.0f%%, n=%ld) at %.0f%% -> %.0f%% (%@)",
                              host, columnWidth, layoutWidth, ratio * 100.0, (long)count, current * 100.0, target * 100.0, decision]);
             [self applyPageScalingIfNeeded];
+            [self limitZoomToPageWidthForGeneration:generation];
         }];
     });
 }
 
+// Zoomed, some desktop pages get a window narrower than their fixed minimum width, and their right edge ends up
+// off the screen (19 of 250 sites in the survey). A small overflow is taken back from the zoom. A large one is
+// left: such pages are wider than the screen by design, and fitting them would make the text tiny.
+- (void)limitZoomToPageWidthForGeneration:(NSUInteger)generation {
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil || generation != self.zoomGeneration || ![BrowserWebView fitsPageWidth]) {
+            return;
+        }
+        NSString *script = @"(function(){var d=document.documentElement;return d?window.innerWidth+' '+d.scrollWidth:'';})()";
+        [self evaluateJavaScript:script completion:^(NSString *result, NSError *error) {
+            NSArray<NSString *> *parts = [result componentsSeparatedByString:@" "];
+            if (error != nil || parts.count != 2 || generation != self.zoomGeneration || parts[0].doubleValue < 100.0) {
+                return;
+            }
+            CGFloat overflow = parts[1].doubleValue / parts[0].doubleValue;
+            CGFloat current = self.appliedZoom > 0.0 ? self.appliedZoom : 1.0;
+            if (overflow < 1.01 || overflow > 1.15 || current <= 1.0) {
+                return;
+            }
+            self.zoomLimit = MAX(1.0, floor(current / overflow * 100.0) / 100.0);
+            self.zoomLimitHost = self.request.URL.host;
+            BrowserDiagInfo(BrowserDiagCategoryUI, @"fit page width", nil,
+                            [NSString stringWithFormat:@"%@ page=%.0f window=%.0f at %.0f%% -> at most %.0f%% (right edge was cut off)",
+                             self.zoomLimitHost ?: @"?", parts[1].doubleValue, parts[0].doubleValue, current * 100.0, self.zoomLimit * 100.0]);
+            [self applyPageScalingIfNeeded];
+        }];
+    });
+}
+
+#pragma mark - Media process
+
+// Drawing and media run in a process of their own. When it dies the page may stay alive but blank, and WebKit
+// tells nobody. Its number changing twice within a minute of a page load is that case.
+- (void)watchMediaProcessForGeneration:(NSUInteger)generation secondsLeft:(NSInteger)secondsLeft {
+    SEL selector = NSSelectorFromString(@"_gpuProcessIdentifier");
+    if (generation != self.zoomGeneration || secondsLeft <= 0 || ![self.runtimeWebView respondsToSelector:selector]) {
+        return;
+    }
+    pid_t identifier = ((pid_t (*)(id, SEL))objc_msgSend)(self.runtimeWebView, selector);
+    if (identifier > 0) {
+        if (self.mediaProcessIdentifier > 0 && identifier != self.mediaProcessIdentifier) {
+            self.mediaProcessChanges += 1;
+            [[BrowserDiagnosticsLog sharedLog] noteKeyEvent:@"media-pid" detail:[NSString stringWithFormat:@"nav=%lu %d -> %d", (unsigned long)self.navigationNumber, self.mediaProcessIdentifier, identifier]];
+        }
+        self.mediaProcessIdentifier = identifier;
+    }
+    if (self.mediaProcessChanges >= 2) {
+        self.mediaProcessChanges = 0;
+        if ([self.delegate respondsToSelector:@selector(browserWebViewMediaProcessKeepsDying:)]) {
+            [self.delegate browserWebViewMediaProcessKeepsDying:self];
+        }
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf watchMediaProcessForGeneration:generation secondsLeft:secondsLeft - 1];
+    });
+}
+
 - (void)webView:(id)webView didStartProvisionalNavigation:(id)navigation {
+    if (navigation != nil && navigation == self.askedNavigation) {
+        self.askedStarted = YES;
+    }
+    if (navigation != nil && navigation != self.pendingNavigation) {
+        self.pendingNavigation = navigation;  // the page's own doing: a link, a form, a script
+        self.navigationNumber += 1;
+    }
     self.loading = YES;
     if ([self.delegate respondsToSelector:@selector(webViewDidStartLoad:)]) {
         [self.delegate webViewDidStartLoad:self];
@@ -2246,8 +2660,25 @@ static NSString * const kBrowserMeasureContentScript =
 
 - (void)webView:(id)webView didCommitNavigation:(id)navigation {
     (void)webView;
-    (void)navigation;
+    if (navigation == self.pendingNavigation) {
+        self.pendingNavigation = nil;
+    }
+    self.committedNavigation = navigation;
+    self.lastCommitTime = CACurrentMediaTime();
+    NSInteger process = self.webProcessIdentifier;
+    [[BrowserDiagnosticsLog sharedLog] noteKeyEvent:@"commit" detail:[NSString stringWithFormat:@"nav=%lu web=%ld%@", (unsigned long)self.navigationNumber, (long)process,
+        self.loggedWebProcessIdentifier > 0 && process != self.loggedWebProcessIdentifier ? @" (new process)" : @""]];
+    self.loggedWebProcessIdentifier = process;
     self.zoomGeneration += 1;
+    NSString *host = [self currentURL].host;
+    if (self.zoomLimit > 0.0 && ![host isEqualToString:self.zoomLimitHost]) {
+        self.zoomLimit = 0.0;
+        self.zoomLimitHost = nil;
+    }
+    self.pageAlertCount = 0;
+    self.pageAlertsSilenced = NO;
+    self.mediaProcessChanges = 0;
+    [self watchMediaProcessForGeneration:self.zoomGeneration secondsLeft:60];
     [self refreshCachedLayoutWidth];
     // A new page: forget the streams of the previous one.
     [self.mediaStreams removeAllObjects];
@@ -2269,18 +2700,29 @@ static NSString * const kBrowserMeasureContentScript =
     }
 }
 
-- (void)webView:(id)webView didFailNavigation:(id)navigation withError:(NSError *)error {
-    self.loading = NO;
-    if ([self.delegate respondsToSelector:@selector(webView:didFailLoadWithError:)]) {
-        [self.delegate webView:self didFailLoadWithError:error];
+- (void)reportFailure:(NSError *)error isCurrent:(BOOL)isCurrent {
+    if (isCurrent) {
+        self.loading = NO;
+        self.failureCount += 1;
+    }
+    if ([self.delegate respondsToSelector:@selector(webView:didFailLoadWithError:isCurrent:)]) {
+        [self.delegate webView:self didFailLoadWithError:error isCurrent:isCurrent];
     }
 }
 
+- (void)webView:(id)webView didFailNavigation:(id)navigation withError:(NSError *)error {
+    [self reportFailure:error isCurrent:self.pendingNavigation == nil && (navigation == nil || navigation == self.committedNavigation)];
+}
+
 - (void)webView:(id)webView didFailProvisionalNavigation:(id)navigation withError:(NSError *)error {
-    self.loading = NO;
-    if ([self.delegate respondsToSelector:@selector(webView:didFailLoadWithError:)]) {
-        [self.delegate webView:self didFailLoadWithError:error];
+    BOOL isCurrent = navigation == nil || self.pendingNavigation == nil || navigation == self.pendingNavigation;
+    if (isCurrent) {
+        self.pendingNavigation = nil;
     }
+    if (navigation != nil && navigation == self.askedNavigation && error.code == NSURLErrorCancelled) {
+        self.askedCancelledTime = CACurrentMediaTime();
+    }
+    [self reportFailure:error isCurrent:isCurrent];
 }
 
 - (void)webViewWebContentProcessDidTerminate:(id)webView {
@@ -2343,9 +2785,40 @@ static NSString * const kBrowserMeasureContentScript =
         }
     }
 
+    id navigation = isMainFrameRequest ? BrowserObjectResultForGetter(navigationAction, @"_mainFrameNavigation") : nil;
+    if ([self isLeftPageOverridingAskedLoad:navigation]) {
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"left-page-load", nil,
+                        [NSString stringWithFormat:@"ignored nav=%lu type=%ld host=%@", (unsigned long)self.navigationNumber, (long)navigationType, request.URL.host ?: @"-"]);
+        if (decisionHandler != nil) {
+            decisionHandler(0);
+        }
+        [self askAgainIfAskedLoadWasLost];
+        return;
+    }
+
+    if ([self isLeftPageFollowingCancelledAsk:navigation]) {
+        NSURLRequest *asked = self.askedRequest;
+        self.askedAgainCount += 1;
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"left-page-load", nil,
+                        [NSString stringWithFormat:@"ignored, asked again=%lu type=%ld host=%@", (unsigned long)self.askedAgainCount, (long)navigationType, request.URL.host ?: @"-"]);
+        if (decisionHandler != nil) {
+            decisionHandler(0);
+        }
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (weakSelf.askedRequest == asked) {
+                [weakSelf startLoadOfRequest:asked];
+            }
+        });
+        return;
+    }
+
     BOOL shouldAllow = YES;
     if ([self.delegate respondsToSelector:@selector(webView:shouldStartLoadWithRequest:navigationType:)]) {
         shouldAllow = [self.delegate webView:self shouldStartLoadWithRequest:request navigationType:navigationType];
+    }
+    if (!shouldAllow && navigation != nil && navigation == self.askedNavigation) {
+        self.askedNavigation = nil;  // refused before it began: WebKit reports no failure for it
     }
 
     if (shouldAllow && isMainFrameRequest && request != nil) {
@@ -2366,6 +2839,11 @@ windowFeatures:(id)windowFeatures {
 
     NSURLRequest *request = [self requestFromNavigationAction:navigationAction];
     NSInteger navigationType = [self navigationTypeFromNavigationAction:navigationAction];
+
+    if ([[BrowserContentBlockerController sharedController] blocksHost:request.URL.host]) {
+        BrowserDiagInfo(BrowserDiagCategoryLifecycle, @"popup-open", nil, [NSString stringWithFormat:@"made=0 advert host=%@", request.URL.host]);
+        return nil;
+    }
 
     // A real pop-up keeps window.opener: sign-in (Google, Kakao, Apple) and payment windows send their result
     // back to the page that opened them. Before, the address went to an unrelated new tab and the link was lost.
@@ -2426,7 +2904,12 @@ windowFeatures:(id)windowFeatures {
         done = YES;
         if (completionHandler) { completionHandler(); }
     };
-    BrowserDiagInfo(BrowserDiagCategoryUI, @"js-alert", nil, [NSString stringWithFormat:@"len=%lu", (unsigned long)message.length]);
+    BrowserDiagInfo(BrowserDiagCategoryUI, @"js-alert", nil, [NSString stringWithFormat:@"len=%lu silenced=%d", (unsigned long)message.length, self.pageAlertsSilenced]);
+    if (self.pageAlertsSilenced) {
+        finish();
+        return;
+    }
+    self.pageAlertCount += 1;
     UIViewController *presenter = [self browserPresentingViewController];
     if (presenter == nil) {
         finish();
@@ -2434,6 +2917,13 @@ windowFeatures:(id)windowFeatures {
     }
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil message:message ?: @"" preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"OK") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) { finish(); }]];
+    if (self.pageAlertCount > 3) {
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:BrowserLocalized(@"No More Messages From This Page") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            weakSelf.pageAlertsSilenced = YES;
+            finish();
+        }]];
+    }
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 
@@ -2487,8 +2977,11 @@ windowFeatures:(id)windowFeatures {
     (void)webView;
     NSString *method = challenge.protectionSpace.authenticationMethod;
     BOOL isPasswordAuth = [method isEqualToString:NSURLAuthenticationMethodHTTPBasic] || [method isEqualToString:NSURLAuthenticationMethodHTTPDigest];
-    BrowserDiagInfo(BrowserDiagCategoryNetwork, @"auth-challenge", nil,
-                    [NSString stringWithFormat:@"method=%@ host=%@ prevFail=%ld", method ?: @"-", challenge.protectionSpace.host ?: @"-", (long)challenge.previousFailureCount]);
+    // Every secure connection asks here once for its certificate; those lines were 65 % of the log.
+    if (isPasswordAuth || challenge.previousFailureCount > 0) {
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"auth-challenge", nil,
+                        [NSString stringWithFormat:@"method=%@ host=%@ prevFail=%ld", method ?: @"-", challenge.protectionSpace.host ?: @"-", (long)challenge.previousFailureCount]);
+    }
     if (!isPasswordAuth || challenge.previousFailureCount >= 3) {
         if (completionHandler) { completionHandler(isPasswordAuth ? 2 : 1, nil); }
         return;
@@ -2542,6 +3035,12 @@ windowFeatures:(id)windowFeatures {
     if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
         NSString *disposition = [[(NSHTTPURLResponse *)response valueForHTTPHeaderField:@"Content-Disposition"] lowercaseString];
         isAttachment = [disposition hasPrefix:@"attachment"];
+    }
+    NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? [(NSHTTPURLResponse *)response statusCode] : 0;
+    if (forMainFrame && status > 0 && [self.delegate respondsToSelector:@selector(webView:shouldReplaceAnswerWithStatus:forURL:)] &&
+        [self.delegate webView:self shouldReplaceAnswerWithStatus:status forURL:response.URL]) {
+        if (decisionHandler) { decisionHandler(0); }
+        return;
     }
     if (forMainFrame && (!canShow || isAttachment)) {
         BrowserDiagWarn(BrowserDiagCategoryNetwork, @"response-cancel", nil,

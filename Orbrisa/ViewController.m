@@ -8,6 +8,7 @@
 
 #import <errno.h>
 #import "BrowserMenuCoordinator.h"
+#import "BrowserPagePopups.h"
 #import "BrowserLocalization.h"
 #import "BrowserLog.h"
 #import "BrowserDOMInteractionService.h"
@@ -604,6 +605,19 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
 @property (nonatomic, copy, nullable) NSString *lastReplacedForURLString;
 @property (nonatomic, copy, nullable) NSString *lastWebContentCrashURLString;
 @property (nonatomic) NSUInteger consecutiveWebContentCrashes;
+/// Set when WebKit reports that the load being watched has begun.
+@property (nonatomic) BOOL stuckLoadStarted;
+/// Host of the page on screen, as opposed to the one being loaded.
+@property (nonatomic, copy, nullable) NSString *shownHost;
+@property (nonatomic, copy, nullable) NSString *wwwRetryHost;
+/// Sites that refused the desktop page and were asked for the phone page since the app started.
+@property (nonatomic, strong, nullable) NSMutableSet<NSString *> *phonePageTriedHosts;
+/// When the page process of each host died lately.
+@property (nonatomic) NSMutableDictionary<NSString *, NSMutableArray<NSDate *> *> *deathTimesByHost;
+/// Layers on the page of `hiddenLayersPage` that had to be hidden because nothing on them closes them.
+@property (nonatomic) NSUInteger hiddenLayers;
+@property (nonatomic, copy, nullable) NSString *hiddenLayersPage;
+@property (nonatomic, nullable) UILabel *noticeLabel;
 @property (nonatomic) BOOL cacheTrimInFlight;
 @property (nonatomic) NSUInteger loadsSinceDiskCheck;
 
@@ -998,7 +1012,7 @@ static UIImage *BrowserGuideSymbol(NSArray<NSString *> *names, CGFloat pointSize
     switch (action) {
         case BrowserTopBarActionBack:
             if (self.webview.canGoBack) {
-                [self.webview goBack];
+                [self goBackOrCloseTab];
             }
             break;
         case BrowserTopBarActionRefresh:
@@ -2677,9 +2691,63 @@ static NSString * const kBrowserMouseHoverScript =
     return self.preferencesStore.tapToClickEnabled;
 }
 
+/// Back first closes a pop-up lying over the page; only a page without one is left. The page gets 1.5 s to
+/// answer, so Back also works on a page that hangs.
+- (void)closePagePopupOrElse:(void (^)(void))goBack {
+    BrowserWebView *webView = self.webview;
+    if (!BrowserBackClosesPopupsWanted() || webView.request == nil) {
+        goBack();
+        return;
+    }
+    NSString *page = webView.request.URL.absoluteString;
+    if (![page isEqualToString:self.hiddenLayersPage]) {
+        self.hiddenLayersPage = page;
+        self.hiddenLayers = 0;
+    }
+    __block BOOL answered = NO;
+    __weak typeof(self) weakSelf = self;
+    void (^finish)(NSString *) = ^(NSString *result) {
+        if (answered) {
+            return;
+        }
+        answered = YES;
+        if (result.length == 0 || [result isEqualToString:@"none"]) {
+            goBack();
+            return;
+        }
+        if ([result isEqualToString:@"hidden"]) {
+            weakSelf.hiddenLayers += 1;
+        }
+        // How it went is known once the page had its chance to answer Escape.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [webView evaluateJavaScript:@"window.__tvPopupResult||''" completion:^(NSString *how, __unused NSError *error) {
+                BrowserDiagInfo(BrowserDiagCategoryUI, @"page-popup", nil,
+                                [NSString stringWithFormat:@"closed=1 by=%@ host=%@", how.length > 0 ? how : result, webView.request.URL.host ?: @"-"]);
+            }];
+        });
+    };
+    // Two hidden layers on one page are enough: a third is more likely the page itself, and Back must leave it.
+    [webView evaluateJavaScript:BrowserClosePopupScript(self.hiddenLayers < 2) completion:^(NSString *result, __unused NSError *error) {
+        finish(result);
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        finish(nil);
+    });
+}
+
 - (void)browserRemoteInputControllerGoBack {
+    __weak typeof(self) weakSelf = self;
+    [self closePagePopupOrElse:^{
+        [weakSelf goBackOrCloseTab];
+    }];
+}
+
+- (void)goBackOrCloseTab {
     if (self.webview.canGoBack) {
-        [self.webview goBack];
+        __weak typeof(self) weakSelf = self;
+        [self.webview goBackPastBounces:^{
+            [weakSelf handleBackWithNoHistory];
+        }];
     } else {
         [self handleBackWithNoHistory];
     }
@@ -2749,11 +2817,21 @@ static NSString * const kBrowserMouseHoverScript =
         if (!presented.isBeingDismissed) {
             [presented dismissViewControllerAnimated:YES completion:nil];
         }
-    } else if (self.webview.canGoBack) {
-        [self.webview goBack];
-    } else if ([self handleBackWithNoHistory]) {
         return;
-    } else {
+    }
+    __weak typeof(self) weakSelf = self;
+    [self closePagePopupOrElse:^{
+        [weakSelf leavePageOrAskToExit];
+    }];
+}
+
+- (void)leavePageOrAskToExit {
+    if (self.presentedViewController != nil) {
+        return;
+    }
+    if (self.webview.canGoBack) {
+        [self goBackOrCloseTab];
+    } else if (![self handleBackWithNoHistory]) {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:BrowserLocalized(@"Exit App?")
                                                                        message:nil
                                                                 preferredStyle:UIAlertControllerStyleAlert];
@@ -2877,11 +2955,24 @@ static const long long kBrowserLowDiskMegabytes = 1500;
 // to it (stopLoading included) wait in the same queue, so the web view is
 // replaced instead: the old one goes, and its process with it.
 static const NSTimeInterval kStuckLoadTimeout = 30.0;
+// A healthy page process reports the start of a load at once, however slow the site is.
+static const NSTimeInterval kLoadStartTimeout = 5.0;
+// A bare domain that has shown nothing for this long: its www address is asked in the background.
+static const NSTimeInterval kSilentSiteTimeout = 4.0;
+// This many page deaths of one site within the time below, and it is no longer opened again without asking.
+static const NSUInteger kDeathsBeforeAsking = 3;
+static const NSTimeInterval kDeathMemory = 300.0;
+// A page counts as recovered only after this long without another death: pages that die a few seconds after
+// they finish were reloaded for ever.
+static const NSTimeInterval kStablePageTime = 20.0;
 
 - (void)armStuckLoadWatchForURL:(NSURL *)URL {
     [self cancelStuckLoadWatchdog];
     self.stuckLoadURLString = URL.absoluteString ?: @"";
     self.stuckLoadCommitted = NO;
+    self.stuckLoadStarted = NO;
+    [self performSelector:@selector(checkLoadHasStarted) withObject:nil afterDelay:kLoadStartTimeout];
+    [self performSelector:@selector(tryWWWForSilentSite) withObject:nil afterDelay:kSilentSiteTimeout];
     self.stuckLoadTimer = [NSTimer scheduledTimerWithTimeInterval:kStuckLoadTimeout
                                                            target:self
                                                          selector:@selector(handleStuckLoad)
@@ -2892,10 +2983,68 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
 - (void)cancelStuckLoadWatchdog {
     [self.stuckLoadTimer invalidate];
     self.stuckLoadTimer = nil;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkLoadHasStarted) object:nil];
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(tryWWWForSilentSite) object:nil];
+}
+
+// Many a bare domain has an address but nobody listening there. Only asked whether www answers at all; what it
+// answers (sign-in, "forbidden") is the page's business. A certificate error is no answer.
+- (void)tryWWWForSilentSite {
+    NSString *address = [self.navigationService wwwURLStringForSilentURLString:self.stuckLoadURLString];
+    NSURL *URL = address != nil ? [NSURL URLWithString:address] : nil;
+    if (URL == nil || self.stuckLoadCommitted || self.stuckLoadTimer == nil || [URL.host isEqualToString:self.wwwRetryHost]) {
+        return;
+    }
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:URL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:3.0];
+    request.HTTPMethod = @"HEAD";
+    [request setValue:self.preferencesStore.userAgent forHTTPHeaderField:@"User-Agent"];
+    NSTimer *watched = self.stuckLoadTimer;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:[NSURLSessionConfiguration ephemeralSessionConfiguration]];
+    __weak typeof(self) weakSelf = self;
+    [[session dataTaskWithRequest:request completionHandler:^(__unused NSData *data, NSURLResponse *response, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) self = weakSelf;
+            // Sent back to the bare domain, www is no way around it.
+            BOOL answers = error == nil && [response.URL.host.lowercaseString hasPrefix:@"www."];
+            if (self == nil || !answers || self.stuckLoadCommitted || self.stuckLoadTimer != watched) {
+                return;
+            }
+            self.wwwRetryHost = URL.host;
+            BrowserDiagInfo(BrowserDiagCategoryNetwork, @"www-retry", nil, [NSString stringWithFormat:@"code=0 after=%.0fs host=%@", kSilentSiteTimeout, URL.host]);
+            [self.webview loadRequest:[self.navigationService requestForURLString:address]];
+        });
+    }] resume];
+    [session finishTasksAndInvalidate];
+}
+
+// Asked before it is replaced: a process that still answers is only busy, and the 30 s watchdog stays with it.
+- (void)checkLoadHasStarted {
+    if (self.stuckLoadStarted || self.stuckLoadCommitted || self.stuckLoadTimer == nil) {
+        return;
+    }
+    if (self.webview.webProcessIdentifier == 0) {
+        [[BrowserDiagnosticsLog sharedLog] logEvent:@"stuck" detail:@"no page process web=0"];
+        [self handleStuckLoad];
+        return;
+    }
+    NSTimer *watched = self.stuckLoadTimer;
+    __block BOOL answered = NO;
+    [self.webview evaluateJavaScript:@"1" completion:^(__unused NSString *result, __unused NSError *error) {
+        answered = YES;
+    }];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) self = weakSelf;
+        if (self == nil || answered || self.stuckLoadStarted || self.stuckLoadCommitted || self.stuckLoadTimer != watched) {
+            return;
+        }
+        [[BrowserDiagnosticsLog sharedLog] logEvent:@"stuck" detail:@"page process silent for 8s"];
+        [self handleStuckLoad];
+    });
 }
 
 - (void)handleStuckLoad {
-    self.stuckLoadTimer = nil;
+    [self cancelStuckLoadWatchdog];
     // A page playing in Orbrisa's own player, or a menu on screen, is not a hang.
     if (self.presentedViewController != nil) {
         return;
@@ -2928,7 +3077,13 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
                   kStuckLoadTimeout, urlString]];
     [self endHardwareTypingSession];
     [self.webview stopLoading];
-    [self.tabCoordinator recreateActiveWebViewPreservingCurrentURL];
+    NSString *wwwURLString = [self.navigationService wwwURLStringForSilentURLString:urlString];
+    if (wwwURLString != nil) {
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"www-retry", nil,
+                        [NSString stringWithFormat:@"code=0 host=%@", [NSURL URLWithString:wwwURLString].host]);
+        urlString = wwwURLString;
+    }
+    [self.tabCoordinator recreateActiveWebViewLoadingURLString:urlString.length > 0 ? urlString : self.webview.request.URL.absoluteString];
     [self.view bringSubviewToFront:self.remoteInputController.cursorView];
 }
 
@@ -2950,7 +3105,10 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
     if (host.length == 0) {
         return NO;
     }
-    [(BrowserWebView *)webView setPageMediaAllowed:![self.preferencesStore isBuiltInPhonePageHost:host]];
+    [(BrowserWebView *)webView setPageMediaAllowed:![self.preferencesStore isBuiltInPhonePageHost:host] &&
+        ![self.preferencesStore isMediaOffHost:host]];
+    [(BrowserWebView *)webView setColorMixAllowed:![self.preferencesStore isColorMixOffHost:host]];
+    [(BrowserWebView *)webView setContentBlockingAllowed:![self.preferencesStore hasSiteException:BrowserSiteExceptionAdsAllowed forHost:host]];
     NSString *normalAgent = self.preferencesStore.userAgent;
     if (normalAgent.length == 0) {
         return NO;
@@ -2976,20 +3134,76 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
     return YES;
 }
 
+/// The address to go back to after a page death: the one asked for if it has not appeared yet, else the page shown.
+- (NSString *)addressToRestoreForWebView:(BrowserWebView *)webView {
+    if (webView == self.webview && self.stuckLoadTimer != nil && !self.stuckLoadCommitted && self.stuckLoadURLString.length > 0) {
+        return self.stuckLoadURLString;
+    }
+    return webView.request.URL.absoluteString ?: @"";
+}
+
+- (void)forgetWebContentCrashes {
+    self.consecutiveWebContentCrashes = 0;
+}
+
+// The usual cause of a page death is its media (survey: all 140 deaths came within 2.5 s of the media process
+// failing, and with media off 44 of the same 46 sites opened). So that is taken away first, for this site only.
+// Returns NO when it is off already and something else must be the cause.
+- (BOOL)switchOffMediaForHost:(NSString *)host thenLoad:(NSString *)URLString {
+    if (host.length == 0 || !BrowserMediaPlaybackWanted() || [self.preferencesStore isMediaOffHost:host] ||
+        [self.preferencesStore isBuiltInPhonePageHost:host]) {
+        return NO;
+    }
+    [self.preferencesStore addSiteException:BrowserSiteExceptionMediaOff forHost:host];
+    BrowserDiagInfo(BrowserDiagCategoryMedia, @"media-off-site", nil,
+                    [NSString stringWithFormat:@"%@ sites=%lu", host, (unsigned long)self.preferencesStore.siteExceptions.count]);
+    [self.tabCoordinator recreateActiveWebViewLoadingURLString:URLString];
+    [self.view bringSubviewToFront:self.remoteInputController.cursorView];
+    [self showNotice:[NSString stringWithFormat:@"%@ 사이트의 페이지 안 영상을 껐습니다. 설정 > Compatibility > Reset This Site's Exceptions 에서 되돌릴 수 있습니다.", host]];
+    return YES;
+}
+
+- (void)showNotice:(NSString *)text {
+    [self.noticeLabel removeFromSuperview];
+    UILabel *label = [UILabel new];
+    label.text = text;
+    label.font = [UIFont systemFontOfSize:30.0 weight:UIFontWeightSemibold];
+    label.textColor = UIColor.whiteColor;
+    label.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.85];
+    label.textAlignment = NSTextAlignmentCenter;
+    label.numberOfLines = 2;
+    label.layer.cornerRadius = 16.0;
+    label.layer.masksToBounds = YES;
+    CGFloat width = MIN(1500.0, CGRectGetWidth(self.view.bounds) - 200.0);
+    CGFloat height = [label sizeThatFits:CGSizeMake(width - 60.0, CGFLOAT_MAX)].height + 40.0;
+    label.frame = CGRectMake((CGRectGetWidth(self.view.bounds) - width) / 2.0, CGRectGetHeight(self.view.bounds) - height - 70.0, width, height);
+    [self.view addSubview:label];
+    self.noticeLabel = label;
+    __weak UILabel *weakLabel = label;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakLabel removeFromSuperview];
+    });
+}
+
+- (void)browserWebViewMediaProcessKeepsDying:(id)webView {
+    if (webView != self.webview || self.presentedViewController != nil) {
+        return;
+    }
+    NSString *host = self.shownHost;
+    [[BrowserDiagnosticsLog sharedLog] logEvent:@"media-process" detail:[NSString stringWithFormat:@"died 2 times  %@", host ?: @""]];
+    [self switchOffMediaForHost:host thenLoad:[self addressToRestoreForWebView:webView]];
+}
+
 // Without this the page keeps showing whatever it had drawn — the first
-// screen — and nothing below it ever appears. One reload covers a passing
-// death; twice in a row on the same page, the site is asked for its phone
-// page from then on; a third time, the choice is offered.
+// screen — and nothing below it ever appears. The first death switches the
+// site's in-page media off (or, with media off already, is taken as passing
+// and reloaded); twice in a row on the same page, the site is asked for its
+// phone page from then on; a third time, the choice is offered.
 - (void)browserWebViewWebContentProcessDidTerminate:(id)webView {
     BrowserWebView *browserWebView = (BrowserWebView *)webView;
-    NSString *urlString = browserWebView.request.URL.absoluteString ?: @"";
-    [[BrowserDiagnosticsLog sharedLog]
-        logEvent:@"CRASH"
-          detail:[NSString stringWithFormat:@"deaths=%lu  consecutive=%lu  %@  %@",
-                  (unsigned long)browserWebView.webContentTerminationCount,
-                  (unsigned long)(self.consecutiveWebContentCrashes + 1),
-                  [[BrowserDiagnosticsLog sharedLog] memoryFootprintSummary],
-                  urlString]];
+    NSString *urlString = [self addressToRestoreForWebView:browserWebView];
+    BOOL wasLoadingAnotherPage = webView == self.webview && self.stuckLoadTimer != nil && !self.stuckLoadCommitted;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(forgetWebContentCrashes) object:nil];
 
     if ([urlString isEqualToString:self.lastWebContentCrashURLString]) {
         self.consecutiveWebContentCrashes += 1;
@@ -2997,6 +3211,13 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
         self.lastWebContentCrashURLString = urlString;
         self.consecutiveWebContentCrashes = 1;
     }
+    [[BrowserDiagnosticsLog sharedLog]
+        logEvent:@"CRASH"
+          detail:[NSString stringWithFormat:@"deaths=%lu  consecutive=%lu  %@  %@",
+                  (unsigned long)browserWebView.webContentTerminationCount,
+                  (unsigned long)self.consecutiveWebContentCrashes,
+                  [[BrowserDiagnosticsLog sharedLog] memoryFootprintSummary],
+                  urlString]];
 
     if (webView != self.webview) {
         return;
@@ -3004,12 +3225,41 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
     [self cancelStuckLoadWatchdog];
     [self endHardwareTypingSession];
 
-    if (self.consecutiveWebContentCrashes <= 1) {
-        [browserWebView reload];
+    NSString *crashedHost = [NSURL URLWithString:urlString].host;
+    // A page that dies while the next one is on its way took its own media down with it: the next one is not to blame.
+    BOOL blameShownPage = wasLoadingAnotherPage && self.consecutiveWebContentCrashes <= 1 && self.shownHost.length > 0;
+    NSString *blamedHost = blameShownPage ? self.shownHost : crashedHost;
+    if ([self noteDeathOfHost:blamedHost] >= kDeathsBeforeAsking) {
+        [self askAboutDyingPage:urlString host:blamedHost deaths:browserWebView.webContentTerminationCount];
+        return;
+    }
+    if ([self switchOffMediaForHost:blamedHost thenLoad:urlString]) {
         return;
     }
 
-    NSString *crashedHost = browserWebView.request.URL.host;
+    // Media was not it. One more cause is known, and the page can be opened without it.
+    if (crashedHost.length > 0 && ![self.preferencesStore isColorMixOffHost:crashedHost]) {
+        [self.preferencesStore addSiteException:BrowserSiteExceptionColorMixOff forHost:crashedHost];
+        BrowserDiagInfo(BrowserDiagCategoryUI, @"color-mix-off", nil,
+                        [NSString stringWithFormat:@"deaths=%lu host=%@", (unsigned long)browserWebView.webContentTerminationCount, crashedHost]);
+        self.consecutiveWebContentCrashes = 0;
+        NSURLRequest *request = [self.navigationService requestForURLString:urlString];
+        if (request != nil) {
+            [browserWebView loadRequest:request];
+            return;
+        }
+    }
+
+    if (self.consecutiveWebContentCrashes <= 1) {
+        NSURLRequest *request = [self.navigationService requestForURLString:urlString];
+        if (request != nil) {
+            [browserWebView loadRequest:request];
+        } else {
+            [browserWebView reload];
+        }
+        return;
+    }
+
     if (crashedHost.length > 0 &&
         self.preferencesStore.lightenHeavySitesEnabled &&
         !self.preferencesStore.mobileModeEnabled &&
@@ -3019,19 +3269,45 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
             logEvent:@"mobile-fallback"
               detail:[NSString stringWithFormat:@"%@ crashed twice; its phone page from now on", crashedHost]];
         self.consecutiveWebContentCrashes = 0;
-        [self.tabCoordinator recreateActiveWebViewPreservingCurrentURL];
+        [self.tabCoordinator recreateActiveWebViewLoadingURLString:urlString];
         [self.view bringSubviewToFront:self.remoteInputController.cursorView];
         return;
     }
 
+    [self askAboutDyingPage:urlString host:crashedHost deaths:browserWebView.webContentTerminationCount];
+}
+
+/// Notes one more death and answers how many this site has had within the last five minutes.
+- (NSUInteger)noteDeathOfHost:(NSString *)host {
+    if (host.length == 0) {
+        return 0;
+    }
+    if (self.deathTimesByHost == nil) {
+        self.deathTimesByHost = [NSMutableDictionary dictionary];
+    }
+    NSMutableArray<NSDate *> *times = self.deathTimesByHost[host] ?: [NSMutableArray array];
+    [times filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDate *time, __unused NSDictionary *bindings) {
+        return -time.timeIntervalSinceNow < kDeathMemory;
+    }]];
+    [times addObject:[NSDate date]];
+    self.deathTimesByHost[host] = times;
+    return times.count;
+}
+
+// Nothing is loaded again until the viewer has chosen: a page that keeps dying takes the whole browser with it.
+- (void)askAboutDyingPage:(NSString *)urlString host:(NSString *)crashedHost deaths:(NSUInteger)deaths {
+    [[BrowserDiagnosticsLog sharedLog] logEvent:@"stopped" detail:[NSString stringWithFormat:@"no more automatic loads deaths=%lu  %@", (unsigned long)deaths, urlString]];
     if (self.presentedViewController != nil) {
         return;
     }
     NSString *host = crashedHost ?: urlString;
+    if (crashedHost.length > 0) {
+        [self.deathTimesByHost removeObjectForKey:crashedHost];  // the viewer's choice starts a new count
+    }
     UIAlertController *alert = [UIAlertController
         alertControllerWithTitle:@"페이지가 계속 멈춥니다"
                          message:[NSString stringWithFormat:@"%@ 페이지의 처리 프로세스가 연속으로 종료되었습니다 (누적 %lu회).",
-                                  host, (unsigned long)browserWebView.webContentTerminationCount]
+                                  host, (unsigned long)deaths]
                   preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
     // Reload first: it is the one the remote has focused, and it changes nothing for good.
@@ -3039,7 +3315,7 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
                                               style:UIAlertActionStyleDefault
                                             handler:^(__unused UIAlertAction *action) {
         weakSelf.consecutiveWebContentCrashes = 0;
-        [weakSelf.webview reload];
+        [weakSelf.tabCoordinator recreateActiveWebViewLoadingURLString:urlString];
     }]];
     if (crashedHost.length > 0 && ![self.preferencesStore isMobileFallbackHost:crashedHost]) {
         [alert addAction:[UIAlertAction actionWithTitle:@"이 사이트는 모바일 페이지로 열기"
@@ -3047,7 +3323,7 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
                                                 handler:^(__unused UIAlertAction *action) {
             [weakSelf.preferencesStore addMobileFallbackHost:crashedHost];
             weakSelf.consecutiveWebContentCrashes = 0;
-            [weakSelf.tabCoordinator recreateActiveWebViewPreservingCurrentURL];
+            [weakSelf.tabCoordinator recreateActiveWebViewLoadingURLString:urlString];
         }]];
     }
     [alert addAction:[UIAlertAction actionWithTitle:@"그대로 두기" style:UIAlertActionStyleCancel handler:nil]];
@@ -3088,13 +3364,48 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
     return YES;
 }
 
+// Some sites turn away a desktop browser that is really the engine of a phone or TV (survey: ebay.com, macys.com,
+// adidas.com and five more answered 403 or 429 to the desktop page and opened as phone pages). Asked once per site; one
+// that refuses the phone page too keeps the normal one.
+- (BOOL)webView:(id)webView shouldReplaceAnswerWithStatus:(NSInteger)status forURL:(NSURL *)URL {
+    NSString *host = URL.host.lowercaseString;
+    if (webView != self.webview || host.length == 0) {
+        return NO;
+    }
+    BOOL refused = status == 403 || status == 405 || status == 429;
+    BOOL tried = [self.phonePageTriedHosts containsObject:host];
+    if (tried && refused && [self.preferencesStore isMobileFallbackHost:host]) {
+        [self.preferencesStore removeMobileFallbackHost:host];
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"phone-page-retry", nil, [NSString stringWithFormat:@"status=%ld again, undone host=%@", (long)status, host]);
+        return NO;
+    }
+    NSString *method = [(BrowserWebView *)webView request].HTTPMethod;
+    if (!refused || tried || !self.preferencesStore.lightenHeavySitesEnabled || self.preferencesStore.mobileModeEnabled ||
+        [self.preferencesStore isMobileFallbackHost:host] || (method.length > 0 && ![method isEqualToString:@"GET"])) {
+        return NO;
+    }
+    if (self.phonePageTriedHosts == nil) {
+        self.phonePageTriedHosts = [NSMutableSet set];
+    }
+    [self.phonePageTriedHosts addObject:host];
+    [self.preferencesStore addMobileFallbackHost:host];
+    BrowserDiagInfo(BrowserDiagCategoryNetwork, @"phone-page-retry", nil, [NSString stringWithFormat:@"status=%ld host=%@", (long)status, host]);
+    NSURLRequest *request = [self.navigationService requestForURLString:URL.absoluteString];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [(BrowserWebView *)webView loadRequest:request];
+    });
+    return YES;
+}
+
 - (void)webViewDidStartLoad:(id)webView {
     [[BrowserDiagnosticsLog sharedLog]
         logEvent:@"load"
-          detail:[NSString stringWithFormat:@"%@  %@",
+          detail:[NSString stringWithFormat:@"nav=%lu  %@  %@",
+                  (unsigned long)[(BrowserWebView *)webView navigationNumber],
                   [[BrowserDiagnosticsLog sharedLog] memoryFootprintSummary],
                   [(BrowserWebView *)webView request].URL.absoluteString ?: @""]];
     if (webView == self.webview) {
+        self.stuckLoadStarted = YES;
         self.pageArticle = nil;
         self.pageHasFeed = NO;
         [self.topMenuView setReaderAvailable:NO feedAvailable:NO];
@@ -3106,7 +3417,9 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
 
 - (void)webViewDidCommitNavigation:(id)webView {
     if (webView == self.webview) {
-        self.stuckLoadCommitted = YES;
+        // An older load that is shown at the last moment does not end the watch on the newest one.
+        self.stuckLoadCommitted = ![(BrowserWebView *)webView hasPendingNavigation];
+        self.shownHost = [(BrowserWebView *)webView request].URL.host;
         [self updateFavoriteStar];
     }
     [self.tabCoordinator webViewDidCommitNavigation:webView];
@@ -3115,11 +3428,14 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
 - (void)webViewDidFinishLoad:(id)webView {
     if (webView == self.webview) {
         [self cancelStuckLoadWatchdog];
-        self.consecutiveWebContentCrashes = 0;
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(forgetWebContentCrashes) object:nil];
+        [self performSelector:@selector(forgetWebContentCrashes) withObject:nil afterDelay:kStablePageTime];
+        self.wwwRetryHost = nil;
         self.lastReplacedForURLString = nil;
         [[BrowserDiagnosticsLog sharedLog]
             logEvent:@"done"
-              detail:[NSString stringWithFormat:@"%@  %@",
+              detail:[NSString stringWithFormat:@"nav=%lu  %@  %@",
+                      (unsigned long)[(BrowserWebView *)webView navigationNumber],
                       [[BrowserDiagnosticsLog sharedLog] memoryFootprintSummary],
                       [(BrowserWebView *)webView request].URL.absoluteString ?: @""]];
         [self updateFavoriteStar];
@@ -3149,13 +3465,17 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
     }
 }
 
-- (void)webView:(id)webView didFailLoadWithError:(NSError *)error {
+- (void)webView:(id)webView didFailLoadWithError:(NSError *)error isCurrent:(BOOL)isCurrent {
     [[BrowserDiagnosticsLog sharedLog]
         logEvent:@"load-fail"
-          detail:[NSString stringWithFormat:@"%ld %@  %@",
+          detail:[NSString stringWithFormat:@"nav=%lu%@ %ld %@  %@",
+                  (unsigned long)[(BrowserWebView *)webView navigationNumber], isCurrent ? @"" : @" (an older one)",
                   (long)error.code, error.localizedDescription ?: @"",
                   [(BrowserWebView *)webView request].URL.absoluteString ?: @""]];
-    if (webView == self.webview) {
+    // Asking for a page cancels the one before it, and that arrives here too: the watchdog belongs to the new one.
+    NSURL *failingURL = error.userInfo[NSURLErrorFailingURLErrorKey];
+    BOOL nextLoadRunning = !isCurrent;
+    if (webView == self.webview && !nextLoadRunning) {
         [self cancelStuckLoadWatchdog];
     }
     if (error.code == ENOSPC) {
@@ -3166,17 +3486,9 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
         return;
     }
 
-    NSURL *failingURL = error.userInfo[NSURLErrorFailingURLErrorKey];
     NSURLRequest *currentRequest = [webView request];
-    NSString *currentRequestURLString = currentRequest.URL.absoluteString ?: @"";
-    if (failingURL != nil &&
-        currentRequestURLString.length > 0 &&
-        ![failingURL.absoluteString isEqualToString:currentRequestURLString]) {
-        // An older load failed (redirect, slash difference): the spinner stops only if nothing else is loading.
-        if (tab == self.tabCoordinator.activeTab && ![(BrowserWebView *)webView isLoading]) {
-            [self.topMenuView.loadingSpinner stopAnimating];
-        }
-        return;
+    if (nextLoadRunning) {
+        return;  // an older load failed; the newer one goes on
     }
 
     if (tab == self.tabCoordinator.activeTab) {
@@ -3186,6 +3498,14 @@ static const NSTimeInterval kStuckLoadTimeout = 30.0;
         return;
     }
     if ([self.navigationService shouldIgnoreLoadError:error]) {
+        return;
+    }
+    NSURLRequest *wwwRequest = [self.navigationService wwwRequestForFailedURL:failingURL error:error];
+    if (wwwRequest != nil && ![wwwRequest.URL.host isEqualToString:self.wwwRetryHost]) {
+        self.wwwRetryHost = wwwRequest.URL.host;
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"www-retry", nil,
+                        [NSString stringWithFormat:@"code=%ld host=%@", (long)error.code, self.wwwRetryHost]);
+        [webView loadRequest:wwwRequest];
         return;
     }
     NSURLRequest *httpFallback = [self.navigationService httpFallbackRequestForFailedURL:failingURL ?: currentRequest.URL];

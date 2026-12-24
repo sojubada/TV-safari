@@ -2,6 +2,11 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// Kinds of site exceptions.
+FOUNDATION_EXPORT NSString * const BrowserSiteExceptionMediaOff;     // pages without in-page video
+FOUNDATION_EXPORT NSString * const BrowserSiteExceptionColorMixOff;  // without color-mix(), which aborts this engine
+FOUNDATION_EXPORT NSString * const BrowserSiteExceptionAdsAllowed;   // without the ad blocker
+
 @interface BrowserPreferencesStore : NSObject
 
 + (NSString *)desktopUserAgent;
@@ -32,8 +37,23 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) NSArray<NSString *> *mobileFallbackHosts;
 - (BOOL)isMobileFallbackHost:(nullable NSString *)host;
 - (void)addMobileFallbackHost:(nullable NSString *)host;
+- (void)removeMobileFallbackHost:(nullable NSString *)host;
 - (void)clearMobileFallbackHosts;
 - (BOOL)isBuiltInPhonePageHost:(NSString *)host;
+
+/// What single sites are opened without, kept in one list. Matched by exact host, "www." aside, so one part of a
+/// portal does not change the rest. What the app has learned by itself (video, color-mix) holds for the version
+/// that learned it: a new version tries again. What the viewer chose stays.
+- (BOOL)hasSiteException:(NSString *)kind forHost:(nullable NSString *)host;
+- (void)addSiteException:(NSString *)kind forHost:(nullable NSString *)host;
+- (void)removeSiteException:(NSString *)kind forHost:(nullable NSString *)host;
+/// Everything remembered about one site, its phone page included.
+- (void)resetSite:(nullable NSString *)host;
+- (void)clearSiteExceptions;
+/// Host and kinds of every exception in force, sorted by host.
+- (NSDictionary<NSString *, NSArray<NSString *> *> *)siteExceptions;
+- (BOOL)isMediaOffHost:(nullable NSString *)host;
+- (BOOL)isColorMixOffHost:(nullable NSString *)host;
 
 - (void)ensureUserAgentConsistency;
 

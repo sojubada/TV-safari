@@ -57,6 +57,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// request in it, so Back from there cannot return to the old pages.
 - (void)replaceActiveTabWithFreshTabLoadingRequest:(NSURLRequest *)request;
 - (void)recreateActiveWebViewPreservingCurrentURL;
+/// The same with an address: after a page death or a hang the page wanted is the one being loaded, not the one shown.
+- (void)recreateActiveWebViewLoadingURLString:(nullable NSString *)URLString;
 /// Drops the web views of tabs not on screen (memory warning). Their address
 /// and scroll position are kept; switching back loads them again.
 - (NSUInteger)releaseBackgroundTabWebViews;

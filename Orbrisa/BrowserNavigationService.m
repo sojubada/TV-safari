@@ -67,6 +67,36 @@ static NSUInteger const kMaximumHistoryCount = 100;
     return [self requestForURLString:[@"http://" stringByAppendingString:address]];
 }
 
+- (NSURLRequest *)wwwRequestForFailedURL:(NSURL *)failedURL error:(NSError *)error {
+    if (![error.domain isEqualToString:NSURLErrorDomain] ||
+        // An untrusted certificate counts too: many a bare domain only has the one of its www address, and that
+        // address is then checked in full like any other. No check is skipped.
+        ![@[@(NSURLErrorCannotFindHost), @(NSURLErrorCannotConnectToHost), @(NSURLErrorTimedOut), @(NSURLErrorServerCertificateUntrusted)] containsObject:@(error.code)]) {
+        return nil;
+    }
+    NSURLComponents *components = failedURL != nil ? [NSURLComponents componentsWithURL:failedURL resolvingAgainstBaseURL:NO] : nil;
+    NSString *host = components.host.lowercaseString;
+    NSCharacterSet *digitsAndDots = [NSCharacterSet characterSetWithCharactersInString:@"0123456789."];
+    BOOL isNumeric = [host stringByTrimmingCharactersInSet:digitsAndDots].length == 0;
+    if (isNumeric || ![host containsString:@"."] || [host containsString:@":"] || [host hasPrefix:@"www."] || [host hasSuffix:@".local"]) {
+        return nil;
+    }
+    components.host = [@"www." stringByAppendingString:host];
+    return components.URL != nil ? [self requestForURLString:components.URL.absoluteString] : nil;
+}
+
+- (NSString *)wwwURLStringForSilentURLString:(NSString *)URLString {
+    NSURLComponents *components = [NSURLComponents componentsWithString:URLString ?: @""];
+    NSArray<NSString *> *labels = [components.host.lowercaseString componentsSeparatedByString:@"."];
+    // example.com and example.co.kr, but not shop.example.com: that one rarely has a www of its own.
+    BOOL isBareDomain = labels.count == 2 || (labels.count == 3 && labels[1].length <= 3 && labels[2].length == 2);
+    if (!isBareDomain || [labels.firstObject isEqualToString:@"www"] || [labels.lastObject isEqualToString:@"local"]) {
+        return nil;
+    }
+    components.host = [@"www." stringByAppendingString:components.host];
+    return components.URL.absoluteString;
+}
+
 - (NSURLRequest *)googleSearchRequestForQuery:(NSString *)query {
     NSString *sanitizedQuery = [self sanitizedSearchQuery:query];
     if (sanitizedQuery.length == 0) {

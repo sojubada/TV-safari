@@ -1,4 +1,7 @@
 #import "BrowserMenuCoordinator.h"
+#import "BrowserImageFallback.h"
+#import "BrowserMediaGate.h"
+#import "BrowserPagePopups.h"
 #import "BrowserDiagnosticsLog.h"
 #import "BrowserLocalization.h"
 #import "BrowserLog.h"
@@ -1931,6 +1934,28 @@ static NSUInteger const kBrowserFontSizeMax = 200;
                                  changed:^(BOOL on) { BrowserWebView.autoAcceptCookies = on; }];
 }
 
+- (BrowserAdvancedMenuItem *)refuseCookiesMenuItem {
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Refuse Optional Cookies Automatically")
+                                   value:^BOOL{ return BrowserWebView.refusesOptionalCookies; }
+                                 changed:^(BOOL on) { BrowserWebView.refusesOptionalCookies = on; }];
+}
+
+- (BrowserAdvancedMenuItem *)backClosesPopupsMenuItem {
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Back Closes Pop-Ups on the Page First")
+                                   value:^BOOL{ return BrowserBackClosesPopupsWanted(); }
+                                 changed:^(BOOL on) { [[NSUserDefaults standardUserDefaults] setBool:on forKey:BrowserBackClosesPopupsDefaultsKey]; }];
+}
+
+- (BrowserAdvancedMenuItem *)hidePromptsMenuItem {
+    __weak typeof(self) weakSelf = self;
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Hide App and Google Sign-In Prompts")
+                                   value:^BOOL{ return BrowserHidePromptsWanted(); }
+                                 changed:^(BOOL on) {
+        [[NSUserDefaults standardUserDefaults] setBool:on forKey:BrowserHidePromptsDefaultsKey];
+        [weakSelf.host browserRecreateActiveWebViewPreservingCurrentURL];
+    }];
+}
+
 - (BrowserAdvancedMenuItem *)fullscreenVideoPlaybackToggleMenuItem {
     __weak typeof(self) weakSelf = self;
     return [self toggleMenuItemWithTitle:BrowserLocalized(@"Full Screen Player")
@@ -1992,6 +2017,94 @@ static NSUInteger const kBrowserFontSizeMax = 200;
         }
         [alert addAction:[weakSelf browserCancelAction]];
         [weakSelf.host browserPresentViewController:alert];
+    }];
+}
+
+- (NSString *)currentSiteHost {
+    return self.host.browserWebView.request.URL.host;
+}
+
+- (BrowserAdvancedMenuItem *)videosOnClickOnlyMenuItem {
+    __weak typeof(self) weakSelf = self;
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Start Videos Only When Clicked")
+                                   value:^BOOL{ return BrowserMediaGateWanted(); }
+                                 changed:^(BOOL on) {
+        [[NSUserDefaults standardUserDefaults] setBool:on forKey:BrowserMediaGateDefaultsKey];
+        BrowserDiagInfo(BrowserDiagCategoryMedia, @"videos-on-click", nil, on ? @"switch=1" : @"switch=0");
+        [weakSelf.host browserRecreateActiveWebViewPreservingCurrentURL];
+    }];
+}
+
+- (BrowserAdvancedMenuItem *)blockAdsOnThisSiteMenuItem {
+    __weak typeof(self) weakSelf = self;
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Block Ads on This Site")
+                                   value:^BOOL{ return ![weakSelf.preferencesStore hasSiteException:BrowserSiteExceptionAdsAllowed forHost:[weakSelf currentSiteHost]]; }
+                                 changed:^(BOOL on) {
+        NSString *host = [weakSelf currentSiteHost];
+        if (on) {
+            [weakSelf.preferencesStore removeSiteException:BrowserSiteExceptionAdsAllowed forHost:host];
+        } else {
+            [weakSelf.preferencesStore addSiteException:BrowserSiteExceptionAdsAllowed forHost:host];
+        }
+        BrowserDiagInfo(BrowserDiagCategoryNetwork, @"site-ads", nil, [NSString stringWithFormat:@"blocked=%d host=%@", on, host ?: @"-"]);
+        [weakSelf.host browserRecreateActiveWebViewPreservingCurrentURL];
+    }];
+}
+
+- (BrowserAdvancedMenuItem *)resetThisSiteMenuItem {
+    __weak typeof(self) weakSelf = self;
+    return [self advancedMenuItemWithTitle:BrowserLocalized(@"Reset This Site's Exceptions")
+                                     style:UIAlertActionStyleDefault
+                                   handler:^{
+        NSString *host = [weakSelf currentSiteHost];
+        [weakSelf.preferencesStore resetSite:host];
+        BrowserDiagInfo(BrowserDiagCategoryUI, @"site-reset", nil, [NSString stringWithFormat:@"left=%lu host=%@", (unsigned long)weakSelf.preferencesStore.siteExceptions.count, host ?: @"-"]);
+        [weakSelf.host browserRecreateActiveWebViewPreservingCurrentURL];
+    }];
+}
+
+- (BrowserAdvancedMenuItem *)siteExceptionsMenuItem {
+    __weak typeof(self) weakSelf = self;
+    return [self advancedMenuItemWithTitle:BrowserLocalized(@"Sites With Exceptions")
+                                     style:UIAlertActionStyleDefault
+                                   handler:^{
+        NSDictionary<NSString *, NSArray<NSString *> *> *sites = weakSelf.preferencesStore.siteExceptions;
+        NSDictionary<NSString *, NSString *> *names = @{BrowserSiteExceptionMediaOff: BrowserLocalized(@"video off"),
+                                                        BrowserSiteExceptionColorMixOff: BrowserLocalized(@"simpler colors"),
+                                                        BrowserSiteExceptionAdsAllowed: BrowserLocalized(@"ads allowed")};
+        NSMutableArray<NSString *> *lines = [NSMutableArray array];
+        for (NSString *host in [sites.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+            NSMutableArray<NSString *> *kinds = [NSMutableArray array];
+            for (NSString *kind in sites[host]) {
+                [kinds addObject:names[kind]];
+            }
+            [lines addObject:[NSString stringWithFormat:@"%@: %@", host, [kinds componentsJoinedByString:@", "]]];
+        }
+        NSString *message = lines.count == 0
+            ? BrowserLocalized(@"None. A site is added here when its video or its colors stop the page, or when you allow its ads.")
+            : [lines componentsJoinedByString:@"\n"];
+        UIAlertController *alert = [weakSelf browserAlertControllerWithTitle:BrowserLocalized(@"Sites With Exceptions") message:message];
+        if (lines.count > 0) {
+            [alert addAction:[weakSelf browserActionWithTitle:BrowserLocalized(@"Clear the List")
+                                                        style:UIAlertActionStyleDestructive
+                                                      handler:^(__unused UIAlertAction *action) {
+                [weakSelf.preferencesStore clearSiteExceptions];
+                BrowserDiagInfo(BrowserDiagCategoryUI, @"site-reset", nil, @"left=0 host=all");
+            }]];
+        }
+        [alert addAction:[weakSelf browserCancelAction]];
+        [weakSelf.host browserPresentViewController:alert];
+    }];
+}
+
+- (BrowserAdvancedMenuItem *)imageFallbackToggleMenuItem {
+    __weak typeof(self) weakSelf = self;
+    return [self toggleMenuItemWithTitle:BrowserLocalized(@"Repair Pictures That Fail (WebP)")
+                                   value:^BOOL{ return BrowserImageFallbackWanted(); }
+                                 changed:^(BOOL on) {
+        [[NSUserDefaults standardUserDefaults] setBool:on forKey:BrowserImageFallbackEnabledDefaultsKey];
+        BrowserDiagInfo(BrowserDiagCategoryUI, @"image-fallback", nil, on ? @"switch=1" : @"switch=0");
+        [weakSelf.host browserRecreateActiveWebViewPreservingCurrentURL];
     }];
 }
 
@@ -2102,14 +2215,22 @@ static NSUInteger const kBrowserFontSizeMax = 200;
                                                items:@[
             [self fullscreenVideoPlaybackToggleMenuItem],
             [self webPageMediaToggleMenuItem],
+            [self videosOnClickOnlyMenuItem],
         ]],
         [BrowserAdvancedMenuSection sectionWithTitle:BrowserLocalized(@"Compatibility")
                                                items:@[
             [self userAgentModeMenuItem],
+            [self backClosesPopupsMenuItem],
+            [self hidePromptsMenuItem],
             [self autoAcceptCookiesMenuItem],
+            [self refuseCookiesMenuItem],
             [self contentBlockingToggleMenuItem],
+            [self blockAdsOnThisSiteMenuItem],
+            [self resetThisSiteMenuItem],
+            [self siteExceptionsMenuItem],
             [self lightenHeavySitesToggleMenuItem],
             [self mobileFallbackHostsMenuItem],
+            [self imageFallbackToggleMenuItem],
         ]],
         [BrowserAdvancedMenuSection sectionWithTitle:BrowserLocalized(@"Maintenance")
                                                items:@[

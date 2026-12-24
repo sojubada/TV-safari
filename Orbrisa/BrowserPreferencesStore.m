@@ -13,11 +13,16 @@ static NSString * const kDpadScrollEnabledDefaultsKey = @"DpadScrollEnabled";
 static NSString * const kEdgeAutoScrollEnabledDefaultsKey = @"EdgeAutoScrollEnabled";
 static NSString * const kTapToClickEnabledDefaultsKey = @"TapToClickEnabled";
 static NSString * const kMobileFallbackHostsDefaultsKey = @"MobileFallbackHosts";
+static NSString * const kSiteExceptionsDefaultsKey = @"SiteExceptions";
 static NSString * const kLightenHeavySitesEnabledDefaultsKey = @"LightenHeavySitesEnabled";
 
 static NSUInteger const kDefaultTextFontSize = 100;
 static NSUInteger const kMinimumTextFontSize = 50;
 static NSUInteger const kMaximumTextFontSize = 200;
+
+NSString * const BrowserSiteExceptionMediaOff = @"media";
+NSString * const BrowserSiteExceptionColorMixOff = @"color-mix";
+NSString * const BrowserSiteExceptionAdsAllowed = @"ads";
 
 @implementation BrowserPreferencesStore
 
@@ -213,8 +218,111 @@ static NSUInteger const kMaximumTextFontSize = 200;
     [[self defaults] setObject:hosts forKey:kMobileFallbackHostsDefaultsKey];
 }
 
+- (void)removeMobileFallbackHost:(NSString *)host {
+    NSMutableArray<NSString *> *hosts = [[self mobileFallbackHosts] mutableCopy];
+    [hosts removeObject:host.lowercaseString ?: @""];
+    [[self defaults] setObject:hosts forKey:kMobileFallbackHostsDefaultsKey];
+}
+
 - (void)clearMobileFallbackHosts {
     [[self defaults] removeObjectForKey:kMobileFallbackHostsDefaultsKey];
+}
+
+#pragma mark Site exceptions
+
+- (NSString *)siteKeyForHost:(NSString *)host {
+    NSString *lowercase = host.lowercaseString;
+    return [lowercase hasPrefix:@"www."] ? [lowercase substringFromIndex:4] : lowercase;
+}
+
+- (NSString *)appVersion {
+    return NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"0";
+}
+
+// host -> kind -> the version that noted it.
+- (NSDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *)storedSiteExceptions {
+    return [[self defaults] dictionaryForKey:kSiteExceptionsDefaultsKey] ?: @{};
+}
+
+- (BOOL)hasSiteException:(NSString *)kind forHost:(NSString *)host {
+    NSString *version = host.length > 0 ? [self storedSiteExceptions][[self siteKeyForHost:host]][kind] : nil;
+    return version != nil && ([kind isEqualToString:BrowserSiteExceptionAdsAllowed] || [version isEqualToString:[self appVersion]]);
+}
+
+- (void)setSiteException:(NSString *)kind forHost:(NSString *)host version:(NSString *)version {
+    NSString *key = [self siteKeyForHost:host];
+    if (key.length == 0) {
+        return;
+    }
+    NSMutableDictionary *sites = [[self storedSiteExceptions] mutableCopy];
+    NSMutableDictionary *site = [(sites[key] ?: @{}) mutableCopy];
+    if (version != nil) {
+        site[kind] = version;
+    } else {
+        [site removeObjectForKey:kind];
+    }
+    if (site.count > 0 && sites[key] == nil && sites.count >= 300) {
+        [sites removeObjectForKey:sites.allKeys.firstObject];  // bounded; one that is still needed is learned again
+    }
+    if (site.count > 0) {
+        sites[key] = site;
+    } else {
+        [sites removeObjectForKey:key];
+    }
+    [[self defaults] setObject:sites forKey:kSiteExceptionsDefaultsKey];
+}
+
+- (void)addSiteException:(NSString *)kind forHost:(NSString *)host {
+    [self setSiteException:kind forHost:host version:[self appVersion]];
+}
+
+- (void)removeSiteException:(NSString *)kind forHost:(NSString *)host {
+    [self setSiteException:kind forHost:host version:nil];
+}
+
+- (void)resetSite:(NSString *)host {
+    if (host.length == 0) {
+        return;
+    }
+    NSMutableDictionary *sites = [[self storedSiteExceptions] mutableCopy];
+    [sites removeObjectForKey:[self siteKeyForHost:host]];
+    [[self defaults] setObject:sites forKey:kSiteExceptionsDefaultsKey];
+    NSString *lowercase = host.lowercaseString;
+    NSMutableArray<NSString *> *phoneHosts = [NSMutableArray array];
+    for (NSString *stored in [self mobileFallbackHosts]) {
+        if (![lowercase isEqualToString:stored] && ![lowercase hasSuffix:[@"." stringByAppendingString:stored]]) {
+            [phoneHosts addObject:stored];
+        }
+    }
+    [[self defaults] setObject:phoneHosts forKey:kMobileFallbackHostsDefaultsKey];
+}
+
+- (void)clearSiteExceptions {
+    [[self defaults] removeObjectForKey:kSiteExceptionsDefaultsKey];
+}
+
+- (NSDictionary<NSString *, NSArray<NSString *> *> *)siteExceptions {
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    [[self storedSiteExceptions] enumerateKeysAndObjectsUsingBlock:^(NSString *host, NSDictionary *site, __unused BOOL *stop) {
+        NSMutableArray *kinds = [NSMutableArray array];
+        for (NSString *kind in @[BrowserSiteExceptionMediaOff, BrowserSiteExceptionColorMixOff, BrowserSiteExceptionAdsAllowed]) {
+            if ([self hasSiteException:kind forHost:host]) {
+                [kinds addObject:kind];
+            }
+        }
+        if (kinds.count > 0) {
+            result[host] = kinds;
+        }
+    }];
+    return result;
+}
+
+- (BOOL)isMediaOffHost:(NSString *)host {
+    return [self hasSiteException:BrowserSiteExceptionMediaOff forHost:host];
+}
+
+- (BOOL)isColorMixOffHost:(NSString *)host {
+    return [self hasSiteException:BrowserSiteExceptionColorMixOff forHost:host];
 }
 
 - (BOOL)lightenHeavySitesEnabled {

@@ -800,12 +800,17 @@ static NSString * const kBrowserLastPageEdgeColorKey = @"BrowserLastPageEdgeColo
 }
 
 - (void)recreateActiveWebViewPreservingCurrentURL {
+    [self recreateActiveWebViewLoadingURLString:self.activeWebView.request.URL.absoluteString];
+}
+
+- (void)recreateActiveWebViewLoadingURLString:(NSString *)currentURL {
     BrowserTabViewModel *tab = self.activeTab;
     if (tab == nil) {
         return;
     }
 
-    NSString *currentURL = self.activeWebView.request.URL.absoluteString;
+    // Back must still lead to the page before this one.
+    id history = [self.webViewsByTabIdentifier[tab.identifier] pageHistory];
     [self.webViewsByTabIdentifier[tab.identifier] removeFromSuperview];
     [self.webViewsByTabIdentifier removeObjectForKey:tab.identifier];
     tab.requestURL = currentURL ?: @"";
@@ -816,7 +821,7 @@ static NSString * const kBrowserLastPageEdgeColorKey = @"BrowserLastPageEdgeColo
     if (currentURL.length > 0) {
         NSURLRequest *request = [self.navigationService requestForURLString:currentURL];
         if (request != nil) {
-            [self.activeWebView loadRequest:request];
+            [self.activeWebView loadRequest:request afterPageHistory:history];
         }
     } else {
         [self loadHomePage];
